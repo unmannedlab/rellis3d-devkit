@@ -17,15 +17,17 @@ from rellis3d_devkit import (
     RellisSequence,
     Trajectory,
     depth_to_uint16_mm,
+    deskew_os1_scan,
     get_package,
     get_sequence,
     list_packages,
     list_sequences,
     load_depth_png16,
+    rear_comoving_cluster_mask,
     save_depth_png16,
 )
 from rellis3d_devkit.download import extract_zip
-from rellis3d_devkit.geometry import make_se3
+from rellis3d_devkit.geometry import invert_se3, make_se3, transform_points
 from rellis3d_devkit.io.bag import iter_bag_indexed, peek_header_stamp, read_bag_index
 
 
@@ -224,3 +226,96 @@ def test_zip_slip_blocked_and_indexed_bag_reader(tmp_path: Path) -> None:
     assert abs(peek_header_stamp(msgs[0].raw) - 200.5) < 1e-6
     reader = RellisBagReader(bag_p)
     assert reader.topics == ["/nerian/left/image_raw"]
+
+
+def test_rear_comoving_cluster_mask_and_00003_metadata() -> None:
+    pts = np.array(
+        [
+            [2.8, 0.0, 0.0, 10.0],   # inside rear cluster (+X is rear)
+            [3.2, -0.5, 0.4, 20.0],  # inside rear cluster
+            [2.0, 0.0, 0.0, 30.0],   # too close (< 2.25 m)
+            [-3.0, 0.0, 0.0, 40.0],  # front of robot (-X)
+            [3.0, 1.5, 0.0, 50.0],   # outside |y| < 1.2
+            [3.0, 0.0, 0.8, 60.0],   # outside |z| < 0.65
+        ],
+        dtype=np.float32,
+    )
+    mask = rear_comoving_cluster_mask(pts)
+    assert mask.dtype == np.bool_
+    assert mask.tolist() == [True, True, False, False, False, False]
+
+    # Sequence 00001 remains clean; 00003 carries audit notes
+    assert get_sequence("00001").is_clean is True
+    assert get_sequence("00003").is_clean is False
+    assert any("0.75-row" in msg for msg in get_sequence("00003").known_issues)
+
+
+def test_deskew_os1_scan_exact_recovery_and_zero_returns() -> None:
+    from scipy.spatial.transform import Rotation
+
+    n_poses = 6
+    ts = np.arange(n_poses, dtype=np.float64) * 0.1
+    poses = np.stack(
+        [
+            make_se3(
+                Rotation.from_euler("z", 0.08 * i).as_matrix(),
+                [1.2 * i, -0.3 * i, 0.05 * i],
+            )
+            for i in range(n_poses)
+        ],
+        axis=0,
+    )
+    traj = Trajectory(timestamps=ts, poses=poses)
+
+    n_cols = 128
+    rng = np.random.default_rng(42)
+    world_static = rng.uniform(-10.0, 10.0, size=(64, n_cols, 3))
+    world_static[..., 0] += 15.0  # ensure non-zero returns
+    intensities = rng.uniform(0.0, 1.0, size=(64 * n_cols, 1))
+
+    for offset in (0.0, 0.75):
+        scan_idx = 2
+        t_col = np.linspace(0.0, 0.10, n_cols, endpoint=False)
+        row_f = scan_idx + offset + (t_col - 0.05) / 0.10
+        ts_q = np.interp(row_f, np.arange(n_poses, dtype=np.float64), ts)
+        R_c, t_c = traj.interpolate(ts_q, strict_bounds=False)
+        # Synthesize skewed sensor-frame returns: p_sensor = R_c^T (p_world - t_c)
+        sensor_xyz = np.einsum("cji,rcj->rci", R_c, world_static - t_c[None, :, :]).reshape(-1, 3)
+        # Inject missing (0, 0, 0) returns
+        zero_idx = np.array([0, 77, 1024])
+        sensor_xyz[zero_idx] = 0.0
+        cloud = np.hstack([sensor_xyz, intensities]).astype(np.float32)
+
+        deskewed_world = deskew_os1_scan(
+            cloud,
+            traj,
+            scan_idx,
+            midpoint_row_offset=offset,
+            scan_duration_s=0.10,
+            output_frame="world",
+        )
+        assert deskewed_world.dtype == np.float32
+        keep = np.ones(64 * n_cols, dtype=bool)
+        keep[zero_idx] = False
+        np.testing.assert_allclose(deskewed_world[keep, :3], world_static.reshape(-1, 3)[keep], atol=1e-4)
+        np.testing.assert_array_equal(deskewed_world[zero_idx, :3], 0.0)
+        np.testing.assert_allclose(deskewed_world[:, 3:], intensities, atol=1e-6)
+
+        deskewed_local = deskew_os1_scan(
+            cloud,
+            traj,
+            scan_idx,
+            midpoint_row_offset=offset,
+            scan_duration_s=0.10,
+            output_frame="scan_pose",
+        )
+        expected_local = transform_points(invert_se3(poses[scan_idx]), world_static.reshape(-1, 3))
+        np.testing.assert_allclose(deskewed_local[keep, :3], expected_local[keep], atol=1e-4)
+        np.testing.assert_array_equal(deskewed_local[zero_idx, :3], 0.0)
+
+    with pytest.raises(ValueError, match="divisible by 64"):
+        deskew_os1_scan(np.ones((100, 3), dtype=np.float32), traj, 1)
+    with pytest.raises(ValueError, match="output_frame"):
+        deskew_os1_scan(np.ones((64, 3), dtype=np.float32), traj, 1, output_frame="invalid")
+    with pytest.raises(ValueError, match="scan_duration_s"):
+        deskew_os1_scan(np.ones((64, 3), dtype=np.float32), traj, 1, scan_duration_s=0.0)

@@ -150,3 +150,117 @@ def project_points_pinhole(
         & (v < float(height) - float(margin))
     )
     return uv, z, valid
+
+
+def rear_comoving_cluster_mask(
+    points_os1: np.ndarray,
+    *,
+    x_min: float = 2.25,
+    abs_y_max: float = 1.2,
+    abs_z_max: float = 0.65,
+) -> np.ndarray:
+    """Flag Ouster OS1-64 returns in the rear sensor-relative box for separate diagnostic reporting.
+
+    On the RELLIS-3D Warthog rig, Ouster ``+X`` points rearward (behind the robot), where a
+    co-moving rear cluster (labeled ``void`` under 3 m and ``person``/``void`` from 3-3.5 m in
+    sequence ``00003``) persists in sensor coordinates. Returns a boolean mask without dropping
+    any measured points so clearance/all-ray benchmarks remain unaltered.
+    """
+    pts = np.asarray(points_os1, dtype=np.float64)
+    if pts.ndim != 2 or pts.shape[1] < 3:
+        raise ValueError(f"Expected (N, >=3) Ouster points array, got {pts.shape}")
+    return (
+        (pts[:, 0] > float(x_min))
+        & (np.abs(pts[:, 1]) < float(abs_y_max))
+        & (np.abs(pts[:, 2]) < float(abs_z_max))
+    )
+
+
+def deskew_os1_scan(
+    points_os1: np.ndarray,
+    trajectory: object,
+    scan_index: int,
+    *,
+    midpoint_row_offset: float = 0.0,
+    scan_duration_s: float = 0.10,
+    column_times_s: np.ndarray | None = None,
+    output_frame: str = "world",
+    preserve_zero_returns: bool = True,
+) -> np.ndarray:
+    """Apply per-column SE(3) scan motion compensation (SLERP + linear translation) to an Ouster OS1-64 scan.
+
+    For ordered ``64x2048`` (131,072) or ``64x1024`` (65,536) clouds, looks up the sensor pose
+    for column ``c`` at fractional pose row:
+        ``row(c) = scan_index + midpoint_row_offset + (t_c - 0.5 * scan_duration_s) / scan_duration_s``
+    where ``t_c`` defaults to uniform azimuth sweep ``[0, scan_duration_s)`` across columns.
+
+    Parameters
+    ----------
+    points_os1 : (N, >=3) array
+        Ordered Ouster OS1-64 point cloud in sensor coordinates.
+    trajectory : Trajectory
+        6-DOF ``T_world_os1`` trajectory (e.g., ``seq.trajectory``).
+    scan_index : int
+        Nominal integer pose row index ``i`` corresponding to the scan.
+    midpoint_row_offset : float, default 0.0
+        Fractional row shift applied to the scan midpoint relative to ``scan_index``
+        (e.g., ``0.0`` baseline or ``+0.75`` to test the ~84 ms camera-to-forward-LiDAR lag
+        observed in sequence ``00003``).
+    scan_duration_s : float, default 0.10
+        Total sweep duration in seconds (~99.93 ms for Ouster OS1-64 at 10 Hz).
+    column_times_s : optional (n_cols,) array
+        Recorded per-column timestamps relative to column 0 in seconds.
+    output_frame : {"world", "scan_pose"}, default "world"
+        If ``"world"``, returns deskewed points in world coordinates. If ``"scan_pose"``,
+        transforms deskewed points back into the nominal pose frame ``T_world_os1[scan_index]``.
+    preserve_zero_returns : bool, default True
+        Keep missing Ouster returns encoded as ``(0, 0, 0)`` unchanged at ``(0, 0, 0)`` rather
+        than transforming them into spurious near-origin points.
+    """
+    if output_frame not in ("world", "scan_pose"):
+        raise ValueError("output_frame must be 'world' or 'scan_pose'.")
+    if float(scan_duration_s) <= 0.0:
+        raise ValueError(f"scan_duration_s must be positive, got {scan_duration_s}.")
+    pts = np.asarray(points_os1, dtype=np.float64)
+    if pts.ndim != 2 or pts.shape[1] < 3:
+        raise ValueError(f"Expected (N, >=3) Ouster points array, got {pts.shape}")
+    n_pts = pts.shape[0]
+    if n_pts % 64 != 0 or n_pts == 0:
+        raise ValueError(
+            f"deskew_os1_scan requires an ordered 64-ring Ouster cloud (N divisible by 64), got N={n_pts}."
+        )
+    n_cols = n_pts // 64
+    if column_times_s is not None:
+        t_col = np.asarray(column_times_s, dtype=np.float64).ravel()
+        if t_col.size != n_cols:
+            raise ValueError(f"column_times_s length {t_col.size} != n_cols {n_cols}.")
+    else:
+        t_col = np.linspace(0.0, float(scan_duration_s), n_cols, endpoint=False, dtype=np.float64)
+
+    n_poses = len(trajectory)  # type: ignore[arg-type]
+    if not (0 <= int(scan_index) < n_poses):
+        raise IndexError(f"scan_index {scan_index} out of trajectory bounds [0, {n_poses}).")
+
+    zero_mask = (pts[:, 0] == 0.0) & (pts[:, 1] == 0.0) & (pts[:, 2] == 0.0)
+
+    # Map fractional row index onto trajectory timestamps linearly between adjacent pose rows
+    row_f = float(scan_index) + float(midpoint_row_offset) + (t_col - 0.5 * float(scan_duration_s)) / float(scan_duration_s)
+    row_grid = np.arange(n_poses, dtype=np.float64)
+    ts_query = np.interp(row_f, row_grid, trajectory.timestamps)  # type: ignore[attr-defined]
+    R_cols, t_cols = trajectory.interpolate(ts_query, strict_bounds=False)  # type: ignore[attr-defined]
+
+    xyz_grid = pts[:, :3].reshape(64, n_cols, 3)
+    # p_world[r, c] = R_cols[c] @ p_sensor[r, c] + t_cols[c]
+    xyz_world = np.einsum("cij,rcj->rci", R_cols, xyz_grid) + t_cols[None, :, :]
+    xyz_flat = xyz_world.reshape(n_pts, 3)
+
+    if output_frame == "scan_pose":
+        T_inv = invert_se3(trajectory.poses[int(scan_index)])  # type: ignore[attr-defined]
+        xyz_flat = transform_points(T_inv, xyz_flat)
+
+    if preserve_zero_returns and np.any(zero_mask):
+        xyz_flat[zero_mask] = 0.0
+
+    if pts.shape[1] > 3:
+        return np.column_stack([xyz_flat, pts[:, 3:]]).astype(points_os1.dtype, copy=False)
+    return xyz_flat.astype(points_os1.dtype, copy=False)

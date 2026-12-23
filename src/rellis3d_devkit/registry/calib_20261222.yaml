@@ -85,6 +85,10 @@ stereo:
 imu_time_offsets_ms:
   os1_to_vn300: 10.1
   os1_to_warthog: 24.6
+  seq00003_lag_vs_camera_header_ms:
+    os1_imu: 10.0
+    vectornav_imu: 20.0
+    warthog_imu: 35.0
   vn300_day_yaw_shift_deg:
     "2020-02-13": 3.22
     "2020-02-15": 0.0

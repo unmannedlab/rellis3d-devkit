@@ -9,6 +9,7 @@ from rellis3d_devkit.download import (
     download_packages,
     download_task,
 )
+from rellis3d_devkit.geometry import deskew_os1_scan, rear_comoving_cluster_mask
 from rellis3d_devkit.io import (
     RellisBagReader,
     RellisFrame,
@@ -50,6 +51,7 @@ __all__ = [
     "Trajectory",
     "__version__",
     "depth_to_uint16_mm",
+    "deskew_os1_scan",
     "download_bags",
     "download_packages",
     "download_task",
@@ -61,6 +63,7 @@ __all__ = [
     "load_depth_png16",
     "load_kitti_bin",
     "load_semantickitti_label",
+    "rear_comoving_cluster_mask",
     "render_audit_markdown",
     "run_dataset_audit",
     "save_depth_png16",

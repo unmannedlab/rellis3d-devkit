@@ -68,7 +68,10 @@ sequences:
     depth_frames: 900
     duration_s: 179.8
     imu_day_group: "2020-02-13"
-    known_issues: []
+    known_issues:
+      - "Ouster cloud header matches column 0 (~100 ms scan), ~33 ms after paired Basler camera header (~84 ms to forward-facing points); published poses.txt aligns best with camera header (0 row) while scan-to-scan LiDAR alignment benefits from testing +0.75-row midpoint + deskewing (keep camera poses at nominal index)."
+      - "Rear sensor-relative cluster (x > 2.25 m, |y| < 1.2 m, |z| < 0.65 m in Ouster frame where +X is rear) is labeled void (<3 m) and person/void (3-3.5 m); preserve all returns in clearance scoring and report sensor-relative clusters separately."
+      - "Measured sequence 00003 IMU lags relative to camera header: Ouster +10 ms, VectorNav +20 ms, Warthog IMU +35 ms."
 
   - name: "00004"
     recording_date: "2020-02-15"
