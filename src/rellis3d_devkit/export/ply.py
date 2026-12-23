@@ -51,10 +51,14 @@ def export_rgbd_ply(
     min_depth_m: float = 0.5,
     max_depth_m: float = 50.0,
     stride: int = 2,
+    allow_fallback: bool = False,
 ) -> dict[str, Any]:
     """Back-project Basler dense RGB-D (`1920x1200`) into a colored 3D `.ply` point cloud."""
     if color_mode not in ("rgb", "semantic"):
         raise ValueError("color_mode must be 'rgb' or 'semantic'.")
+    if int(stride) < 1:
+        raise ValueError(f"stride must be >= 1, got {stride}")
+
     fr = seq.load_frame(frame_id, modalities=("rgb", "label_2d", "depth_basler"))
     if fr.depth_basler is None:
         raise FileNotFoundError(f"Frame {frame_id} in sequence {seq.meta.name} has no Basler depth PNG.")
@@ -65,14 +69,34 @@ def export_rgbd_ply(
         min_depth=min_depth_m,
         max_depth=max_depth_m,
         stride=stride,
+        undistort=True,
     )
-    if color_mode == "semantic" and fr.label_2d is not None:
-        sem_rgb = seq.ontology.colorize(fr.label_2d, is_raw=True)
-        cols = sem_rgb[v, u]
-    elif fr.rgb_image is not None:
-        cols = fr.rgb_image[v, u]
+
+    actual_mode = color_mode
+    if color_mode == "semantic":
+        if fr.label_2d is not None:
+            sem_rgb = seq.ontology.colorize(fr.label_2d, is_raw=True)
+            cols = sem_rgb[v, u]
+        elif allow_fallback and fr.rgb_image is not None:
+            actual_mode = "rgb"
+            cols = fr.rgb_image[v, u]
+        elif allow_fallback:
+            actual_mode = "gray"
+            cols = np.full((pts.shape[0], 3), 200, dtype=np.uint8)
+        else:
+            raise FileNotFoundError(
+                f"Frame {frame_id} in sequence {seq.meta.name} has no 2D semantic label for color_mode='semantic'."
+            )
     else:
-        cols = np.full((pts.shape[0], 3), 200, dtype=np.uint8)
+        if fr.rgb_image is not None:
+            cols = fr.rgb_image[v, u]
+        elif allow_fallback:
+            actual_mode = "gray"
+            cols = np.full((pts.shape[0], 3), 200, dtype=np.uint8)
+        else:
+            raise FileNotFoundError(
+                f"Frame {frame_id} in sequence {seq.meta.name} has no Basler RGB image for color_mode='rgb'."
+            )
 
     saved = write_binary_ply(out_path, pts, cols)
     return {
@@ -80,7 +104,8 @@ def export_rgbd_ply(
         "frame_id": frame_id,
         "stem": fr.stem,
         "target_frame": target_frame,
-        "color_mode": color_mode,
+        "requested_color_mode": color_mode,
+        "actual_color_mode": actual_mode,
         "num_points": int(pts.shape[0]),
         "out_path": str(saved),
     }

@@ -54,7 +54,7 @@ app = typer.Typer(
     no_args_is_help=True,
 )
 eval_app = typer.Typer(help="Run official RELLIS-3D benchmark evaluations.")
-export_app = typer.Typer(help="Export sequences to TUM, KITTI, RGB-D PLY, or Foxglove MCAP.")
+export_app = typer.Typer(help="Export sequences to TUM, KITTI, RGB-D PLY, or MCAP.")
 agent_app = typer.Typer(help="AI agent integrations: MCP server and skill/plugin installation.")
 
 app.add_typer(eval_app, name="eval")
@@ -154,6 +154,7 @@ def cmd_download(
 def cmd_eval_seg_2d(
     pred_dir: Path = typer.Option(..., help="Directory of predicted 2D semantic PNG masks."),
     gt_dir: Path = typer.Option(..., help="Directory of RELLIS-3D GT PNG masks."),
+    split_manifest: Path | None = typer.Option(None, help="Official split `.lst`/manifest for submittable eval."),
     raw_gt_ids: bool = typer.Option(True, "--raw-gt/--contiguous-gt", help="GT masks use raw RELLIS IDs."),
     raw_pred_ids: bool = typer.Option(False, "--raw-pred/--contiguous-pred", help="Pred masks use raw IDs."),
     strict: bool = typer.Option(True, "--strict/--partial", help="Enforce 100% coverage & valid IDs."),
@@ -162,13 +163,22 @@ def cmd_eval_seg_2d(
 ) -> None:
     """Evaluate 2D semantic segmentation predictions (mIoU + traversability IoU)."""
     res = evaluate_segmentation_dirs(
-        pred_dir, gt_dir, raw_gt_ids=raw_gt_ids, raw_pred_ids=raw_pred_ids, strict=strict
+        pred_dir,
+        gt_dir,
+        raw_gt_ids=raw_gt_ids,
+        raw_pred_ids=raw_pred_ids,
+        split_manifest=split_manifest,
+        strict=strict,
     )
     report = build_benchmark_report(
         "semantic_segmentation_2d",
         res,
         method_name=method,
-        provenance={"pred_dir": str(pred_dir), "gt_dir": str(gt_dir)},
+        provenance={
+            "pred_dir": str(pred_dir),
+            "gt_dir": str(gt_dir),
+            "split_manifest": str(split_manifest) if split_manifest else None,
+        },
     )
     if out is not None:
         write_report(report, out)
@@ -179,6 +189,7 @@ def cmd_eval_seg_2d(
 def cmd_eval_seg_3d(
     pred_dir: Path = typer.Option(..., help="Directory of predicted `.label` files."),
     gt_dir: Path = typer.Option(..., help="Directory of RELLIS-3D GT `.label` files."),
+    split_manifest: Path | None = typer.Option(None, help="Official split `.lst`/manifest for submittable eval."),
     raw_gt_ids: bool = typer.Option(True, "--raw-gt/--contiguous-gt"),
     raw_pred_ids: bool = typer.Option(True, "--raw-pred/--contiguous-pred"),
     strict: bool = typer.Option(True, "--strict/--partial"),
@@ -187,13 +198,22 @@ def cmd_eval_seg_3d(
 ) -> None:
     """Evaluate 3D LiDAR SemanticKITTI `.label` predictions (Ouster or Velodyne)."""
     res = evaluate_lidar_segmentation_dirs(
-        pred_dir, gt_dir, raw_gt_ids=raw_gt_ids, raw_pred_ids=raw_pred_ids, strict=strict
+        pred_dir,
+        gt_dir,
+        raw_gt_ids=raw_gt_ids,
+        raw_pred_ids=raw_pred_ids,
+        split_manifest=split_manifest,
+        strict=strict,
     )
     report = build_benchmark_report(
         "semantic_segmentation_3d",
         res,
         method_name=method,
-        provenance={"pred_dir": str(pred_dir), "gt_dir": str(gt_dir)},
+        provenance={
+            "pred_dir": str(pred_dir),
+            "gt_dir": str(gt_dir),
+            "split_manifest": str(split_manifest) if split_manifest else None,
+        },
     )
     if out is not None:
         write_report(report, out)
@@ -204,21 +224,33 @@ def cmd_eval_seg_3d(
 def cmd_eval_depth(
     pred_dir: Path = typer.Option(..., help="Directory of predicted 16-bit mm PNG depth maps."),
     gt_dir: Path = typer.Option(..., help="Directory of GT 16-bit mm PNG depth maps."),
+    split_manifest: Path | None = typer.Option(None, help="Official split manifest for submittable eval."),
     min_depth_m: float = typer.Option(1.5, help="Minimum evaluation depth (m)."),
     max_depth_m: float = typer.Option(40.0, help="Maximum evaluation depth (m)."),
+    min_coverage_pct: float = typer.Option(95.0, help="Minimum pooled valid-pixel coverage (%) for submission."),
     strict: bool = typer.Option(True, "--strict/--partial"),
     method: str = typer.Option("unnamed"),
     out: Path | None = typer.Option(None, "-o"),
 ) -> None:
     """Evaluate dense stereo / RGB-D 16-bit mm PNG depth predictions."""
     res = evaluate_depth_dirs(
-        pred_dir, gt_dir, min_depth_m=min_depth_m, max_depth_m=max_depth_m, strict=strict
+        pred_dir,
+        gt_dir,
+        min_depth_m=min_depth_m,
+        max_depth_m=max_depth_m,
+        min_coverage_pct=min_coverage_pct,
+        split_manifest=split_manifest,
+        strict=strict,
     )
     report = build_benchmark_report(
         "depth_estimation",
         res,
         method_name=method,
-        provenance={"pred_dir": str(pred_dir), "gt_dir": str(gt_dir)},
+        provenance={
+            "pred_dir": str(pred_dir),
+            "gt_dir": str(gt_dir),
+            "split_manifest": str(split_manifest) if split_manifest else None,
+        },
     )
     if out is not None:
         write_report(report, out)
@@ -229,7 +261,8 @@ def cmd_eval_depth(
 def cmd_eval_odom(
     pred: Path = typer.Option(..., help="Estimated trajectory in TUM format."),
     gt: Path = typer.Option(..., help="Ground-truth trajectory in TUM or KITTI poses.txt format."),
-    gt_kitti: bool = typer.Option(False, help="Parse --gt as KITTI 12-float poses.txt (10 Hz)."),
+    gt_kitti: bool = typer.Option(False, help="Parse --gt as KITTI 12-float poses.txt."),
+    times: Path | None = typer.Option(None, help="Optional timestamps file when --gt-kitti is set."),
     align: str = typer.Option("se3", help="Alignment mode: se3 | sim3 | start | none."),
     strict: bool = typer.Option(True, "--strict/--partial"),
     method: str = typer.Option("unnamed"),
@@ -237,7 +270,11 @@ def cmd_eval_odom(
 ) -> None:
     """Evaluate an estimated trajectory against RELLIS-3D GT poses."""
     est_t = Trajectory.from_tum(pred, strict=strict)
-    gt_t = Trajectory.from_kitti(gt) if gt_kitti else Trajectory.from_tum(gt, strict=strict)
+    gt_t = (
+        Trajectory.from_kitti(gt, times_path=times)
+        if gt_kitti
+        else Trajectory.from_tum(gt, strict=strict)
+    )
     res = evaluate_odometry(est_t, gt_t, align=align, strict=strict)
     report = build_benchmark_report(
         "odometry", res, method_name=method, provenance={"pred": str(pred), "gt": str(gt)}
@@ -268,11 +305,19 @@ def cmd_export_tum(
     out: Path = typer.Option(..., "-o", help="Output TUM trajectory path (.txt)."),
     root: Path | None = typer.Option(None, help="Dataset root."),
     seq_dir: Path | None = typer.Option(None, help="Explicit sequence directory."),
+    allow_synthetic_timestamps: bool = typer.Option(
+        False, help="Allow exporting index-based 10 Hz fallback timestamps if real timestamps are unavailable."
+    ),
 ) -> None:
     """Export RELLIS-3D `poses.txt` to TUM format."""
     seq = RellisSequence(sequence, root=root, seq_dir=seq_dir)
     if seq.trajectory is None:
         raise typer.BadParameter(f"No poses.txt found for sequence {seq.meta.name}.")
+    if seq.trajectory.timestamps_synthetic and not allow_synthetic_timestamps:
+        raise typer.BadParameter(
+            "Real sensor timestamps (times.txt or full timestamped pylon_camera_node/) were not found. "
+            "Pass --allow-synthetic-timestamps to export with index-based fallback timestamps."
+        )
     seq.trajectory.to_tum(out, header=f"RELLIS-3D sequence {seq.meta.name} Ouster poses")
     typer.echo(f"Exported {len(seq.trajectory)} poses ({seq.trajectory.total_length_m():.1f} m) -> {out}")
 
@@ -283,10 +328,11 @@ def cmd_export_kitti(
     out_dir: Path = typer.Option(..., "-o", help="Output KITTI directory."),
     root: Path | None = typer.Option(None),
     seq_dir: Path | None = typer.Option(None),
-    stride: int = typer.Option(1),
-    max_frames: int | None = typer.Option(None),
+    stride: int = typer.Option(1, min=1),
+    max_frames: int | None = typer.Option(None, min=0),
     images: bool = typer.Option(True, "--images/--no-images"),
     depth: bool = typer.Option(True, "--depth/--no-depth"),
+    undistort: bool = typer.Option(True, "--undistort/--raw-distorted"),
     overwrite: bool = typer.Option(False),
 ) -> None:
     """Export sequence to KITTI directory structure with confirmed 2026-12-22 calibration."""
@@ -298,6 +344,7 @@ def cmd_export_kitti(
         max_frames=max_frames,
         include_images=images,
         include_depth=depth,
+        undistort_images=undistort,
         overwrite=overwrite,
     )
     typer.echo(json.dumps(res, indent=2))
@@ -310,14 +357,21 @@ def cmd_export_ply(
     out: Path = typer.Option(..., "-o", help="Output `.ply` file."),
     color: ColorMode = typer.Option(ColorMode.rgb, help="Point color source: rgb | semantic."),
     target_frame: str = typer.Option("os1_lidar", help="3D output frame (os1_lidar | pylon_camera)."),
-    stride: int = typer.Option(2, help="Pixel subsampling stride."),
+    stride: int = typer.Option(2, min=1, help="Pixel subsampling stride."),
+    allow_fallback: bool = typer.Option(False, help="Fallback to RGB/gray if requested color modality is missing."),
     root: Path | None = typer.Option(None),
     seq_dir: Path | None = typer.Option(None),
 ) -> None:
     """Export dense colored 3D `.ply` cloud from Basler RGB + 1920x1200 dense depth."""
     seq = RellisSequence(sequence, root=root, seq_dir=seq_dir)
     res = export_rgbd_ply(
-        seq, frame_id, out, color_mode=color.value, target_frame=target_frame, stride=stride
+        seq,
+        frame_id,
+        out,
+        color_mode=color.value,
+        target_frame=target_frame,
+        stride=stride,
+        allow_fallback=allow_fallback,
     )
     typer.echo(json.dumps(res, indent=2))
 
@@ -328,11 +382,11 @@ def cmd_export_mcap(
     out: Path = typer.Option(..., "-o", help="Output `.mcap` file."),
     root: Path | None = typer.Option(None),
     seq_dir: Path | None = typer.Option(None),
-    stride: int = typer.Option(1),
-    max_frames: int | None = typer.Option(100),
+    stride: int = typer.Option(1, min=1),
+    max_frames: int | None = typer.Option(100, min=0),
     overwrite: bool = typer.Option(False),
 ) -> None:
-    """Export sequence metadata, poses, and calibration into Foxglove-ready `.mcap`."""
+    """Export calibrated static TF, 6-DOF poses, and frame index metadata to `.mcap`."""
     seq = RellisSequence(sequence, root=root, seq_dir=seq_dir)
     res = export_sequence_mcap(seq, out, stride=stride, max_frames=max_frames, overwrite=overwrite)
     typer.echo(json.dumps(res, indent=2))
@@ -369,13 +423,16 @@ def cmd_viz(
     sequence: str = typer.Argument(..., help="Sequence ID (00000..00004)."),
     root: Path | None = typer.Option(None),
     seq_dir: Path | None = typer.Option(None),
-    stride: int = typer.Option(2),
-    max_frames: int | None = typer.Option(100),
+    stride: int = typer.Option(2, min=1),
+    max_frames: int | None = typer.Option(100, min=0),
+    undistort: bool = typer.Option(True, "--undistort/--raw-distorted"),
     save_rrd: Path | None = typer.Option(None, help="Save `.rrd` recording instead of spawning GUI."),
 ) -> None:
     """Launch synchronized multimodal 3D visualization in Rerun."""
     seq = RellisSequence(sequence, root=root, seq_dir=seq_dir)
-    res = visualize_sequence_rerun(seq, stride=stride, max_frames=max_frames, save_rrd=save_rrd)
+    res = visualize_sequence_rerun(
+        seq, stride=stride, max_frames=max_frames, undistort_basler=undistort, save_rrd=save_rrd
+    )
     typer.echo(json.dumps(res, indent=2))
 
 
@@ -408,15 +465,16 @@ def cmd_agent_install_skills(
     overwrite: bool = typer.Option(False, help="Overwrite existing installed skills/plugin."),
 ) -> None:
     """Install bundled RELLIS-3D skills & Antigravity plugin for AI coding agents."""
-    paths = install_agent_skills(
+    results = install_agent_skills(
         target=target,
         dest_root=dest,
         include_plugin=include_plugin,
         include_agents_md=include_agents_md,
         overwrite=overwrite,
     )
-    for p in paths:
-        typer.echo(f"Installed: {p}")
+    for p, status in results:
+        label = "Installed" if status == "installed" else "Skipped (exists)"
+        typer.echo(f"{label}: {p}")
 
 
 if __name__ == "__main__":

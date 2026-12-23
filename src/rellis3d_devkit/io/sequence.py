@@ -37,8 +37,11 @@ def parse_timestamp_from_name(name: str) -> float | None:
 
 
 def load_kitti_bin(path: str | Path, *, min_range: float = 0.0) -> np.ndarray:
-    """Load SemanticKITTI `.bin` cloud -> `(N, 4)` float32 `[x, y, z, intensity]`."""
-    pts = np.fromfile(str(path), dtype=np.float32).reshape(-1, 4)
+    """Load SemanticKITTI little-endian `.bin` cloud -> `(N, 4)` float32 `[x, y, z, intensity]`."""
+    raw = np.fromfile(str(path), dtype="<f4")
+    if raw.size % 4 != 0:
+        raise ValueError(f"Corrupted KITTI .bin file {path}: float count {raw.size} not divisible by 4.")
+    pts = raw.reshape(-1, 4).astype(np.float32, copy=False)
     if min_range > 0.0:
         r2 = np.sum(pts[:, :3] ** 2, axis=1)
         pts = pts[r2 >= min_range * min_range]
@@ -46,8 +49,8 @@ def load_kitti_bin(path: str | Path, *, min_range: float = 0.0) -> np.ndarray:
 
 
 def load_semantickitti_label(path: str | Path) -> np.ndarray:
-    """Load SemanticKITTI `.label` file -> `(N,)` uint32 raw RELLIS-3D semantic IDs."""
-    return np.fromfile(str(path), dtype=np.uint32) & 0xFFFF
+    """Load SemanticKITTI little-endian `.label` file -> `(N,)` uint32 raw RELLIS-3D semantic IDs."""
+    return (np.fromfile(str(path), dtype="<u4") & 0xFFFF).astype(np.uint32, copy=False)
 
 
 @dataclass
@@ -140,7 +143,21 @@ class RellisSequence:
         }
         poses_path = d / "poses.txt"
         if poses_path.is_file():
-            self._trajectory = Trajectory.from_kitti(poses_path)
+            times_path = d / "times.txt"
+            # If RGB filenames carry Unix timestamps for every pose, use those real timestamps!
+            rgb_map = self._index.get("rgb", {})
+            n_poses = sum(1 for ln in poses_path.read_text(encoding="utf-8").splitlines() if ln.strip())
+            if times_path.is_file():
+                self._trajectory = Trajectory.from_kitti(poses_path, times_path=times_path)
+            elif len(rgb_map) == n_poses and all(
+                parse_timestamp_from_name(rgb_map[i].stem) is not None for i in range(n_poses) if i in rgb_map
+            ) and len(set(range(n_poses)) - set(rgb_map.keys())) == 0:
+                ts_arr = np.array(
+                    [parse_timestamp_from_name(rgb_map[i].stem) for i in range(n_poses)], dtype=np.float64
+                )
+                self._trajectory = Trajectory.from_kitti(poses_path, timestamps=ts_arr)
+            else:
+                self._trajectory = Trajectory.from_kitti(poses_path)
 
     @property
     def trajectory(self) -> Trajectory | None:
@@ -255,7 +272,11 @@ class RellisSequence:
         stride: int = 1,
         max_frames: int | None = None,
     ) -> Iterator[RellisFrame]:
-        fids = self.frame_ids(require=require)[:: max(1, int(stride))]
+        if int(stride) < 1:
+            raise ValueError(f"stride must be >= 1, got {stride}")
+        if max_frames is not None and int(max_frames) < 0:
+            raise ValueError(f"max_frames must be >= 0, got {max_frames}")
+        fids = self.frame_ids(require=require)[:: int(stride)]
         if max_frames is not None:
             fids = fids[: int(max_frames)]
         for fid in fids:

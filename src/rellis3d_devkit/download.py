@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import shutil
 import tempfile
@@ -40,18 +41,17 @@ def _read_head_bytes(path: Path, n: int = 512) -> bytes:
         return b""
 
 
-def _validate_file_magic(path: Path) -> None:
+def _validate_file_magic(path: Path, *, logical_name: str | None = None) -> None:
+    """Validate file magic against the logical destination filename (never a `.part` temp suffix)."""
+    name_l = (logical_name or path.name).lower()
     head = _read_head_bytes(path, 512)
     low = head.lstrip().lower()
-    if path.suffix.lower() not in (".html", ".htm") and low.startswith(
-        (b"<!doctype html", b"<html")
-    ):
-        raise ValueError(f"File '{path}' appears to be an HTML error page.")
-    name_l = path.name.lower()
+    if not name_l.endswith((".html", ".htm")) and low.startswith((b"<!doctype html", b"<html")):
+        raise ValueError(f"File '{logical_name or path}' appears to be an HTML error page.")
     if name_l.endswith(".zip") and not head.startswith(b"PK"):
-        raise ValueError(f"File '{path}' is not a valid ZIP archive (bad magic header).")
+        raise ValueError(f"File '{logical_name or path}' is not a valid ZIP archive (bad magic header).")
     if name_l.endswith(".bag") and not head.startswith(b"#ROSBAG V2.0\n"):
-        raise ValueError(f"File '{path}' is not a valid ROS 1 V2.0 bag (bad magic header).")
+        raise ValueError(f"File '{logical_name or path}' is not a valid ROS 1 V2.0 bag (bad magic header).")
 
 
 def download_url(
@@ -61,12 +61,13 @@ def download_url(
     overwrite: bool = False,
     expected_sha256: str | None = None,
     expected_size: int | None = None,
+    max_bytes: int | None = None,
     timeout_s: float = DEFAULT_HTTP_TIMEOUT_S,
 ) -> Path:
-    """Download a file via HTTPS with atomic temp staging and integrity checks."""
+    """Download a file via HTTPS with atomic staging, redirect-HTTPS enforcement, and byte caps."""
     dest.parent.mkdir(parents=True, exist_ok=True)
     if dest.exists() and not overwrite:
-        _validate_file_magic(dest)
+        _validate_file_magic(dest, logical_name=dest.name)
         if expected_size is not None and dest.stat().st_size != expected_size:
             raise ValueError(
                 f"Existing file {dest} has size {dest.stat().st_size}, expected {expected_size}. "
@@ -76,17 +77,30 @@ def download_url(
             raise ValueError(f"SHA-256 mismatch on existing file {dest}. Re-run with overwrite=True.")
         return dest
 
+    byte_cap = expected_size if expected_size is not None else max_bytes
+    require_https = url.lower().startswith("https://")
+
     fd, tmp_name = tempfile.mkstemp(dir=dest.parent, prefix=f".{dest.name}.", suffix=".part")
     os.close(fd)
     tmp = Path(tmp_name)
     try:
         req = urllib.request.Request(url, headers={"User-Agent": "rellis3d-devkit/0.1"})
         with urllib.request.urlopen(req, timeout=float(timeout_s)) as resp:
+            final_url = resp.geturl()
+            if require_https and not final_url.lower().startswith("https://"):
+                raise RuntimeError(f"Insecure redirect from HTTPS to {final_url!r}")
             ctype = (resp.headers.get("Content-Type") or "").lower()
             if "text/html" in ctype and dest.suffix.lower() not in (".html", ".htm"):
                 raise RuntimeError(f"Unexpected HTML response ({ctype}) for {url}")
             clen = resp.headers.get("Content-Length")
             total = int(clen) if clen and clen.isdigit() else None
+            if total is not None and expected_size is not None and total != expected_size:
+                raise RuntimeError(
+                    f"Declared Content-Length {total} != expected_size {expected_size} for {dest.name}"
+                )
+            if total is not None and byte_cap is not None and total > byte_cap:
+                raise RuntimeError(f"Declared Content-Length {total} exceeds byte cap {byte_cap}.")
+
             n_read = 0
             with tmp.open("wb") as fh, tqdm(
                 total=total, unit="B", unit_scale=True, desc=dest.name, leave=False
@@ -95,13 +109,17 @@ def download_url(
                     chunk = resp.read(1024 * 1024)
                     if not chunk:
                         break
-                    fh.write(chunk)
                     n_read += len(chunk)
+                    if byte_cap is not None and n_read > byte_cap:
+                        raise RuntimeError(
+                            f"Download for {dest.name} exceeded byte cap ({n_read} > {byte_cap}); aborted."
+                        )
+                    fh.write(chunk)
                     pbar.update(len(chunk))
             if total is not None and n_read != total:
                 raise RuntimeError(f"Truncated download for {dest.name}: {n_read} != {total}")
 
-        _validate_file_magic(tmp)
+        _validate_file_magic(tmp, logical_name=dest.name)
         if expected_size is not None and tmp.stat().st_size != expected_size:
             raise RuntimeError(
                 f"Size mismatch for {dest.name}: got {tmp.stat().st_size}, expected {expected_size}"
@@ -126,48 +144,126 @@ def extract_zip(
     max_member_bytes: int = MAX_ZIP_MEMBER_BYTES,
     max_compression_ratio: float = MAX_ZIP_RATIO,
 ) -> Path:
-    """Safely extract a ZIP into ``target_dir`` with zip-slip, ZIP-bomb, and CRC checks."""
-    marker = target_dir / (marker_name or f"{EXTRACT_COMPLETE_MARKER}.{zip_path.stem}")
+    """Transactionally extract a ZIP into ``target_dir`` with zip-slip, sharded ZIP-bomb, and digest checks."""
+    zip_p = Path(zip_path)
+    zip_sha = _sha256_file(zip_p)
+    marker = target_dir / (marker_name or f"{EXTRACT_COMPLETE_MARKER}.{zip_p.stem}.json")
     if target_dir.exists() and marker.is_file() and not overwrite:
-        return target_dir
+        try:
+            meta = json.loads(marker.read_text(encoding="utf-8"))
+            if meta.get("zip_sha256") == zip_sha and all(
+                (target_dir / rel).exists() for rel in meta.get("sample_members", [])
+            ):
+                return target_dir
+        except (OSError, json.JSONDecodeError):
+            pass
 
     target_dir.mkdir(parents=True, exist_ok=True)
     target_resolved = target_dir.resolve()
-    with zipfile.ZipFile(zip_path, "r") as zf:
-        infos = zf.infolist()
-        if len(infos) > int(max_members):
-            raise RuntimeError(f"Zip '{zip_path}' has {len(infos)} members (limit={max_members}).")
-        total_uncompressed = 0
-        for info in infos:
-            out_member = (target_dir / info.filename).resolve()
-            if target_resolved not in out_member.parents and out_member != target_resolved:
-                raise RuntimeError(f"Unsafe zip member path '{info.filename}' in {zip_path}")
-            if info.file_size > int(max_member_bytes):
-                raise RuntimeError(f"Zip member '{info.filename}' exceeds size limit.")
-            if info.file_size > 1_048_576 and info.compress_size > 0:
-                ratio = info.file_size / float(info.compress_size)
-                if ratio > float(max_compression_ratio):
-                    raise RuntimeError(f"Suspicious compression ratio ({ratio:.1f}x) in {zip_path}")
-            total_uncompressed += info.file_size
-            if total_uncompressed > int(max_total_bytes):
-                raise RuntimeError(f"Total uncompressed size of '{zip_path}' exceeds limit.")
-        bad = zf.testzip()
-        if bad is not None:
-            raise RuntimeError(f"Corrupted zip member '{bad}' in {zip_path}")
-        zf.extractall(target_dir)
 
-    marker.write_text(f"source={zip_path.name}\n", encoding="utf-8")
+    with tempfile.TemporaryDirectory(dir=target_dir, prefix=f".stage_{zip_p.stem}_") as stage:
+        stage_root = Path(stage)
+        stage_resolved = stage_root.resolve()
+        extracted_rel_files: list[str] = []
+
+        with zipfile.ZipFile(zip_p, "r") as zf:
+            infos = zf.infolist()
+            if len(infos) > int(max_members):
+                raise RuntimeError(f"Zip '{zip_p}' has {len(infos)} members (limit={max_members}).")
+
+            total_declared_uncomp = 0
+            total_declared_comp = 0
+            for info in infos:
+                # Reject absolute or escaping paths
+                if info.filename.startswith(("/", "\\")):
+                    raise RuntimeError(f"Unsafe zip member path '{info.filename}' in {zip_p}")
+                out_member = (stage_root / info.filename).resolve()
+                if stage_resolved not in out_member.parents and out_member != stage_resolved:
+                    raise RuntimeError(f"Unsafe zip member path '{info.filename}' in {zip_p}")
+                # Reject symlinks inside zip (Unix mode 0o120000)
+                unix_mode = (info.external_attr >> 16) & 0o170000
+                if unix_mode == 0o120000:
+                    raise RuntimeError(f"Symlink zip member '{info.filename}' is not permitted in {zip_p}")
+
+                if info.file_size > int(max_member_bytes):
+                    raise RuntimeError(f"Zip member '{info.filename}' exceeds size limit.")
+                if info.file_size > 0:
+                    if info.compress_size <= 0:
+                        raise RuntimeError(
+                            f"Suspicious zero compressed size for non-empty member '{info.filename}' in {zip_p}."
+                        )
+                    ratio = info.file_size / float(info.compress_size)
+                    if ratio > float(max_compression_ratio):
+                        raise RuntimeError(
+                            f"Suspicious compression ratio ({ratio:.1f}x) for '{info.filename}' in {zip_p}."
+                        )
+                total_declared_uncomp += info.file_size
+                total_declared_comp += info.compress_size
+                if total_declared_uncomp > int(max_total_bytes):
+                    raise RuntimeError(f"Total uncompressed size of '{zip_p}' exceeds limit.")
+
+            if total_declared_uncomp > 0 and total_declared_comp > 0:
+                agg_ratio = total_declared_uncomp / float(total_declared_comp)
+                if agg_ratio > float(max_compression_ratio):
+                    raise RuntimeError(
+                        f"Aggregate compression ratio ({agg_ratio:.1f}x) exceeds limit {max_compression_ratio}x."
+                    )
+
+            # Meter actual extracted bytes while writing to staging
+            actual_total = 0
+            for info in infos:
+                if info.is_dir():
+                    (stage_root / info.filename).mkdir(parents=True, exist_ok=True)
+                    continue
+                dst_stage = stage_root / info.filename
+                dst_stage.parent.mkdir(parents=True, exist_ok=True)
+                # Verify collision policy before publishing
+                dst_final = (target_dir / info.filename).resolve()
+                if target_resolved not in dst_final.parents and dst_final != target_resolved:
+                    raise RuntimeError(f"Unsafe zip member path '{info.filename}' in {zip_p}")
+                if dst_final.exists() and not overwrite:
+                    raise FileExistsError(
+                        f"Target file already exists: {dst_final} (pass overwrite=True to replace)."
+                    )
+                member_bytes = 0
+                with zf.open(info, "r") as src_f, dst_stage.open("wb") as out_f:
+                    while True:
+                        buf = src_f.read(1024 * 1024)
+                        if not buf:
+                            break
+                        member_bytes += len(buf)
+                        actual_total += len(buf)
+                        if member_bytes > int(max_member_bytes) or actual_total > int(max_total_bytes):
+                            raise RuntimeError(f"Actual decompressed bytes in '{zip_p}' exceeded safety limit.")
+                        out_f.write(buf)
+                extracted_rel_files.append(info.filename)
+
+        # Publish staged files into target_dir atomically per file
+        for rel in extracted_rel_files:
+            src_f = stage_root / rel
+            dst_f = target_dir / rel
+            dst_f.parent.mkdir(parents=True, exist_ok=True)
+            os.replace(src_f, dst_f)
+
+    marker_payload = {
+        "source": zip_p.name,
+        "zip_sha256": zip_sha,
+        "num_files": len(extracted_rel_files),
+        "sample_members": extracted_rel_files[:10],
+    }
+    marker.write_text(json.dumps(marker_payload, indent=2) + "\n", encoding="utf-8")
     return target_dir
 
 
 def sync_bundled_calibrations(paths: DataPaths, *, overwrite: bool = False) -> list[Path]:
-    """Copy bundled 2026-12-22 calibration and ontology YAMLs into `<root>/calibration/`."""
+    """Ensure `<root>/calibration/` matches bundled 2026-12-22 calibration & ontology SHA-256."""
     paths.calibration_dir.mkdir(parents=True, exist_ok=True)
     written: list[Path] = []
     for fname in ("calib_20261222.yaml", "ontology.yaml"):
+        src = REGISTRY_DIR / fname
         dst = paths.calibration_dir / fname
-        if overwrite or not dst.exists():
-            shutil.copy2(REGISTRY_DIR / fname, dst)
+        if overwrite or not dst.exists() or _sha256_file(dst) != _sha256_file(src):
+            shutil.copy2(src, dst)
             written.append(dst)
     return written
 
@@ -218,9 +314,10 @@ def download_bags(
     for s in sequences:
         meta = get_sequence(s)
         url = meta.merged_bag_url if bag_kind == "merged" else meta.synced_bag_url
+        exp_sz = meta.merged_bag_size_bytes if bag_kind == "merged" else meta.synced_bag_size_bytes
         fname = Path(url).name
         zip_dest = paths.downloads_dir / fname
-        download_url(url, zip_dest, overwrite=overwrite)
+        download_url(url, zip_dest, overwrite=overwrite, expected_size=exp_sz)
         if extract:
             seq_bag_dir = paths.bags_dir / meta.name
             extract_zip(zip_dest, seq_bag_dir, overwrite=overwrite)

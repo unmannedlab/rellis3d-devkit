@@ -16,8 +16,15 @@ from rellis3d_devkit.geometry import (
     make_se3,
     project_points_pinhole,
     transform_points,
+    undistort_pixels_plumb_bob,
 )
 from rellis3d_devkit.registry import REGISTRY_DIR, get_sequence
+
+
+def _ro(arr: np.ndarray) -> np.ndarray:
+    a = np.array(arr, copy=True)
+    a.setflags(write=False)
+    return a
 
 
 @dataclass(frozen=True)
@@ -72,8 +79,8 @@ class StereoCalibration:
             name="nerian_left_rect",
             width=self.width,
             height=self.height,
-            K=self.P1[:3, :3].copy(),
-            dist=np.zeros(5, dtype=np.float64),
+            K=_ro(self.P1[:3, :3]),
+            dist=_ro(np.zeros(5, dtype=np.float64)),
             distortion_model="plumb_bob",
         )
 
@@ -83,8 +90,10 @@ class StereoCalibration:
         *,
         apply_static_affine: bool = False,
         min_disp: float = 0.5,
+        min_depth: float = 0.5,
         max_depth: float = 65.5,
     ) -> np.ndarray:
+        """Convert disparity (px) to metric depth (m); out-of-range depths become 0.0 (invalid)."""
         d = np.asarray(disp, dtype=np.float32)
         valid = np.isfinite(d) & (d >= float(min_disp))
         if apply_static_affine:
@@ -95,8 +104,12 @@ class StereoCalibration:
         else:
             d_use = d
         out = np.zeros_like(d, dtype=np.float32)
-        ok = valid & (d_use >= 0.25)
-        out[ok] = np.clip(self.fB_px_m / d_use[ok], 0.0, float(max_depth))
+        ok = valid & (d_use > 0.0)
+        if np.any(ok):
+            z = self.fB_px_m / d_use[ok]
+            in_bounds = np.isfinite(z) & (z >= float(min_depth)) & (z <= float(max_depth))
+            z_clean = np.where(in_bounds, z, 0.0).astype(np.float32)
+            out[ok] = z_clean
         return out
 
 
@@ -109,8 +122,8 @@ class Calibration:
         self.sequence: str | None = sequence
         self.notes: str = str(data.get("notes", ""))
 
-        self._T_anchor_sensor: dict[str, np.ndarray] = {
-            name: np.asarray(mat, dtype=np.float64).reshape(4, 4)
+        raw_tfs: dict[str, np.ndarray] = {
+            name: np.asarray(mat, dtype=np.float64).reshape(4, 4).copy()
             for name, mat in data["transforms_T_anchor_sensor"].items()
         }
 
@@ -119,23 +132,25 @@ class Calibration:
         self.imu_time_offsets_ms: dict[str, float] = {
             k: float(v) for k, v in imu_meta.items() if isinstance(v, (int, float))
         }
-        if sequence is not None and "vectornav_imu" in self._T_anchor_sensor:
+        if sequence is not None and "vectornav_imu" in raw_tfs:
             day_group = get_sequence(sequence).imu_day_group
             yaw_map = imu_meta.get("vn300_day_yaw_shift_deg", {})
             yaw_deg = float(yaw_map.get(day_group, 0.0))
             if abs(yaw_deg) > 1e-6:
                 R_yaw = Rotation.from_euler("z", yaw_deg, degrees=True).as_matrix()
-                T_vn = self._T_anchor_sensor["vectornav_imu"].copy()
+                T_vn = raw_tfs["vectornav_imu"].copy()
                 T_vn[:3, :3] = T_vn[:3, :3] @ R_yaw
-                self._T_anchor_sensor["vectornav_imu"] = T_vn
+                raw_tfs["vectornav_imu"] = T_vn
+
+        self._T_anchor_sensor: dict[str, np.ndarray] = {k: _ro(v) for k, v in raw_tfs.items()}
 
         c_pyl = data["cameras"]["pylon_camera"]
         self.basler = CameraIntrinsics(
             name="pylon_camera",
             width=int(c_pyl["width"]),
             height=int(c_pyl["height"]),
-            K=np.asarray(c_pyl["K"], dtype=np.float64).reshape(3, 3),
-            dist=np.asarray(c_pyl["dist"], dtype=np.float64).ravel(),
+            K=_ro(np.asarray(c_pyl["K"], dtype=np.float64).reshape(3, 3)),
+            dist=_ro(np.asarray(c_pyl["dist"], dtype=np.float64).ravel()),
             distortion_model=str(c_pyl.get("distortion_model", "plumb_bob")),
         )
 
@@ -144,16 +159,16 @@ class Calibration:
         self.stereo = StereoCalibration(
             width=int(st["width"]),
             height=int(st["height"]),
-            M1=np.asarray(st["M1"], dtype=np.float64).reshape(3, 3),
-            D1=np.asarray(st["D1"], dtype=np.float64).ravel(),
-            M2=np.asarray(st["M2"], dtype=np.float64).reshape(3, 3),
-            D2=np.asarray(st["D2"], dtype=np.float64).ravel(),
-            R1=np.asarray(st["R1"], dtype=np.float64).reshape(3, 3),
-            R2=np.asarray(st["R2"], dtype=np.float64).reshape(3, 3),
-            P1=np.asarray(st["P1"], dtype=np.float64).reshape(3, 4),
-            P2=np.asarray(st["P2"], dtype=np.float64).reshape(3, 4),
-            R=np.asarray(st["R"], dtype=np.float64).reshape(3, 3),
-            T=np.asarray(st["T"], dtype=np.float64).reshape(3),
+            M1=_ro(np.asarray(st["M1"], dtype=np.float64).reshape(3, 3)),
+            D1=_ro(np.asarray(st["D1"], dtype=np.float64).ravel()),
+            M2=_ro(np.asarray(st["M2"], dtype=np.float64).reshape(3, 3)),
+            D2=_ro(np.asarray(st["D2"], dtype=np.float64).ravel()),
+            R1=_ro(np.asarray(st["R1"], dtype=np.float64).reshape(3, 3)),
+            R2=_ro(np.asarray(st["R2"], dtype=np.float64).reshape(3, 3)),
+            P1=_ro(np.asarray(st["P1"], dtype=np.float64).reshape(3, 4)),
+            P2=_ro(np.asarray(st["P2"], dtype=np.float64).reshape(3, 4)),
+            R=_ro(np.asarray(st["R"], dtype=np.float64).reshape(3, 3)),
+            T=_ro(np.asarray(st["T"], dtype=np.float64).reshape(3)),
             focal_px=float(st["focal_px"]),
             baseline_m=float(st["baseline_m"]),
             fB_px_m=float(st["fB_px_m"]),
@@ -162,8 +177,8 @@ class Calibration:
         )
 
         gps = data.get("gps", {})
-        self.gps_lever_arm_os1_m = np.asarray(
-            gps.get("lever_arm_in_os1_xyz_m", [0.4075, -0.0554, -0.0801]), dtype=np.float64
+        self.gps_lever_arm_os1_m = _ro(
+            np.asarray(gps.get("lever_arm_in_os1_xyz_m", [0.4075, -0.0554, -0.0801]), dtype=np.float64)
         )
 
     @classmethod
@@ -183,16 +198,15 @@ class Calibration:
         return sorted(self._T_anchor_sensor.keys()) + ["nerian_left_rect"]
 
     def get_transform(self, target_frame: str, source_frame: str) -> np.ndarray:
-        """Return 4x4 SE(3) matrix ``T_target_source`` mapping ``p_target = T @ p_source``."""
+        """Return a fresh writable 4x4 SE(3) matrix ``T_target_source``."""
         T_a_tgt = self._resolve_T_anchor(target_frame)
         T_a_src = self._resolve_T_anchor(source_frame)
-        return invert_se3(T_a_tgt) @ T_a_src
+        return (invert_se3(T_a_tgt) @ T_a_src).copy()
 
     def _resolve_T_anchor(self, frame: str) -> np.ndarray:
         if frame in self._T_anchor_sensor:
             return self._T_anchor_sensor[frame]
         if frame == "nerian_left_rect":
-            # p_rect = R1 @ p_left  =>  p_left = R1^T @ p_rect
             T_left_rect = make_se3(self.stereo.R1.T, np.zeros(3))
             return self._T_anchor_sensor["nerian_left"] @ T_left_rect
         raise KeyError(f"Unknown calibration frame '{frame}'. Available: {self.frames}")
@@ -248,22 +262,31 @@ class Calibration:
         min_depth: float = 0.5,
         max_depth: float = 65.5,
         stride: int = 1,
+        undistort: bool = True,
     ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         """Back-project Basler 1920x1200 depth map into 3D points in ``target_frame``.
 
+        Inverts the 5-parameter Basler ``plumb_bob`` distortion model by default so
+        forward-backward projection round-trips to sub-millipixel accuracy even at corners.
         Returns ``(pts_xyz (N, 3), u (N,), v (N,))``.
         """
-        d = np.asarray(depth_m, dtype=np.float32)[::stride, ::stride]
+        if int(stride) < 1:
+            raise ValueError(f"stride must be >= 1, got {stride}")
+        s = int(stride)
+        d = np.asarray(depth_m, dtype=np.float32)[::s, ::s]
         h_s, w_s = d.shape
         vv, uu = np.mgrid[0:h_s, 0:w_s]
-        uu = (uu * stride).astype(np.float64)
-        vv = (vv * stride).astype(np.float64)
-        valid = np.isfinite(d) & (d >= min_depth) & (d <= max_depth)
+        uu = (uu * s).astype(np.float64)
+        vv = (vv * s).astype(np.float64)
+        valid = np.isfinite(d) & (d >= float(min_depth)) & (d <= float(max_depth))
         z = d[valid].astype(np.float64)
         u_v, v_v = uu[valid], vv[valid]
-        x = (u_v - self.basler.cx) * z / self.basler.fx
-        y = (v_v - self.basler.cy) * z / self.basler.fy
-        pts_cam = np.column_stack([x, y, z])
+        if z.size == 0:
+            return np.zeros((0, 3), dtype=np.float64), np.zeros(0, dtype=np.int32), np.zeros(0, dtype=np.int32)
+
+        dist = self.basler.dist if undistort else None
+        xn, yn = undistort_pixels_plumb_bob(u_v, v_v, self.basler.K, dist)
+        pts_cam = np.column_stack([xn * z, yn * z, z])
         if target_frame != "pylon_camera":
             T = self.get_transform(target_frame, "pylon_camera")
             pts_cam = transform_points(T, pts_cam)
@@ -297,5 +320,5 @@ class Calibration:
             "T_os1_pylon_xyz_m": self._T_anchor_sensor["pylon_camera"][:3, 3].round(4).tolist(),
             "T_os1_nerian_left_xyz_m": self._T_anchor_sensor["nerian_left"][:3, 3].round(4).tolist(),
             "gps_lever_arm_os1_xyz_m": self.gps_lever_arm_os1_m.round(4).tolist(),
-            "imu_time_offsets_ms": self.imu_time_offsets_ms,
+            "imu_time_offsets_ms": dict(self.imu_time_offsets_ms),
         }

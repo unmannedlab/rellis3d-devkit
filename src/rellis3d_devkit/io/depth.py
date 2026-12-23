@@ -60,12 +60,27 @@ def save_depth_png16(
 
 
 def load_depth_png16(path: str | Path) -> np.ndarray:
-    """Load a lossless 16-bit millimeter PNG depth map as float32 meters (0.0 = invalid)."""
+    """Load a lossless 16-bit millimeter PNG depth map as float32 meters (0.0 = invalid).
+
+    Validates that the PNG is single-channel 16-bit integer (or Pillow ``I`` mode containing
+    strictly ``0..65535`` unsigned 16-bit values), rejecting negative or >65535 signed values.
+    """
     p = Path(path)
     if not p.is_file():
         raise FileNotFoundError(f"Depth PNG not found: {p}")
     with Image.open(p) as im:
+        mode = im.mode
+        if mode not in ("I;16", "I;16B", "I;16L", "I;16N", "I"):
+            raise ValueError(f"Expected 16-bit integer PNG mode at {p}, got mode={mode!r}")
         arr = np.asarray(im)
-    if arr.dtype not in (np.uint16, np.int32):
-        raise ValueError(f"Expected 16-bit depth PNG at {p}, got dtype={arr.dtype}")
-    return arr.astype(np.float32) * 0.001
+    if arr.ndim != 2:
+        raise ValueError(f"Expected single-channel 2D depth PNG at {p}, got shape={arr.shape}")
+    if arr.dtype == np.uint16:
+        return arr.astype(np.float32) * 0.001
+    if arr.dtype == np.int32:
+        if arr.size > 0 and (int(arr.min()) < 0 or int(arr.max()) > 65535):
+            raise ValueError(
+                f"Depth PNG {p} has out-of-uint16-range values [{int(arr.min())}, {int(arr.max())}]"
+            )
+        return arr.astype(np.float32) * 0.001
+    raise ValueError(f"Expected 16-bit depth PNG at {p}, got dtype={arr.dtype}")

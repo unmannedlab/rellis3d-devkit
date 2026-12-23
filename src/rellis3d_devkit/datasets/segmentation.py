@@ -37,6 +37,7 @@ class Rellis2DSegDataset:
         split_file: str | Path | None = None,
         include_depth: bool = False,
         remap_to_contiguous: bool = True,
+        strict: bool = True,
         transform: Callable[[dict[str, Any]], dict[str, Any]] | None = None,
     ) -> None:
         self.paths = DataPaths.resolve(root)
@@ -45,29 +46,55 @@ class Rellis2DSegDataset:
         self.remap_to_contiguous = bool(remap_to_contiguous)
         self.transform = transform
         self.samples: list[dict[str, Any]] = []
+        self.skipped_entries: list[str] = []
 
         if split_file is not None:
             base = self.paths.rellis_root
-            for line in Path(split_file).read_text(encoding="utf-8").splitlines():
-                parts = line.strip().split()
-                if len(parts) < 2:
+            seen_keys: set[str] = set()
+            for lineno, line in enumerate(Path(split_file).read_text(encoding="utf-8").splitlines(), start=1):
+                s = line.strip()
+                if not s:
                     continue
+                parts = s.split()
+                if len(parts) < 2:
+                    msg = f"Malformed split line {lineno} in {split_file}: {s!r}"
+                    if strict:
+                        raise ValueError(msg)
+                    self.skipped_entries.append(msg)
+                    continue
+                key = parts[0]
+                if key in seen_keys:
+                    msg = f"Duplicate split entry '{key}' at line {lineno} in {split_file}"
+                    if strict:
+                        raise ValueError(msg)
+                    self.skipped_entries.append(msg)
+                    continue
+                seen_keys.add(key)
+
                 img_p = base / parts[0]
                 lbl_p = base / parts[1]
                 seq_name = Path(parts[0]).parts[0]
                 dep_p = base / seq_name / "pylon_camera_node_depth" / f"{img_p.stem}.png"
-                if img_p.is_file() and lbl_p.is_file():
-                    if self.include_depth and not dep_p.is_file():
-                        continue
-                    self.samples.append(
-                        {
-                            "sequence": seq_name,
-                            "stem": img_p.stem,
-                            "image": img_p,
-                            "label": lbl_p,
-                            "depth": dep_p if dep_p.is_file() else None,
-                        }
-                    )
+                missing_files = [
+                    str(p)
+                    for p in ([img_p, lbl_p] + ([dep_p] if self.include_depth else []))
+                    if not p.is_file()
+                ]
+                if missing_files:
+                    msg = f"Missing files for split line {lineno}: {missing_files}"
+                    if strict:
+                        raise FileNotFoundError(msg)
+                    self.skipped_entries.append(msg)
+                    continue
+                self.samples.append(
+                    {
+                        "sequence": seq_name,
+                        "stem": img_p.stem,
+                        "image": img_p,
+                        "label": lbl_p,
+                        "depth": dep_p if dep_p.is_file() else None,
+                    }
+                )
         else:
             seq_names = list(sequences) if sequences else [s.name for s in list_sequences()]
             req = ("rgb", "label_2d", "depth_basler") if self.include_depth else ("rgb", "label_2d")

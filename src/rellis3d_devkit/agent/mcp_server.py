@@ -26,27 +26,48 @@ from rellis3d_devkit.registry import (
 
 
 def _allowed_roots() -> list[Path]:
+    """Return filesystem roots explicitly permitted for MCP file/directory tools.
+
+    Never implicitly grants CWD; defaults strictly to ``RELLIS3D_MCP_ALLOWED_ROOTS``
+    or (when unset) ``DataPaths.resolve().root``.
+    """
     env = os.environ.get("RELLIS3D_MCP_ALLOWED_ROOTS")
     if env:
-        return [Path(p).expanduser().resolve() for p in env.split(os.pathsep) if p.strip()]
-    data_root = DataPaths.resolve().root
-    roots = [data_root]
-    cwd = Path.cwd().resolve()
-    if cwd != Path("/") and cwd != Path.home().resolve() and cwd not in roots:
-        roots.append(cwd)
-    return roots
+        roots = [Path(p).expanduser().resolve() for p in env.split(os.pathsep) if p.strip()]
+        if roots:
+            return roots
+    return [DataPaths.resolve().root]
 
 
-def resolve_confined_path(path_str: str) -> Path:
-    resolved = Path(path_str).expanduser().resolve()
-    roots = _allowed_roots()
+def _is_within_roots(path: Path, roots: list[Path]) -> bool:
     for r in roots:
-        if resolved == r or r in resolved.parents:
-            return resolved
-    raise PermissionError(
-        f"Path '{resolved}' is outside permitted MCP roots ({[str(r) for r in roots]}). "
-        "Set RELLIS3D_MCP_ALLOWED_ROOTS to explicitly grant additional directories."
-    )
+        if path == r or r in path.parents:
+            return True
+    return False
+
+
+def resolve_confined_path(path_str: str, *, check_descendants: bool = False) -> Path:
+    """Resolve ``path_str``, reject symlink escapes, and enforce MCP allowed roots."""
+    roots = _allowed_roots()
+    raw = Path(path_str).expanduser()
+    resolved = raw.resolve()
+    if not _is_within_roots(resolved, roots):
+        raise PermissionError(
+            f"Path '{resolved}' is outside permitted MCP roots ({[str(r) for r in roots]}). "
+            "Set RELLIS3D_MCP_ALLOWED_ROOTS to explicitly grant additional directories."
+        )
+    if check_descendants and resolved.is_dir():
+        for dirpath, dirnames, filenames in os.walk(resolved, followlinks=False):
+            dp = Path(dirpath)
+            for name in list(dirnames) + list(filenames):
+                child = dp / name
+                if child.is_symlink():
+                    target = child.resolve()
+                    if not _is_within_roots(target, roots):
+                        raise PermissionError(
+                            f"Symlink '{child}' points outside permitted MCP roots ('{target}')."
+                        )
+    return resolved
 
 
 def inspect_local_dataset(root: str | None = None) -> dict[str, Any]:
@@ -145,9 +166,10 @@ def create_mcp_server():
 
     @mcp.tool()
     def rellis3d_inspect_local_dataset(root: str | None = None) -> dict[str, Any]:
-        """Scan local RELLIS-3D dataset root (within allowed MCP roots) for available files."""
-        confined = str(resolve_confined_path(root)) if root is not None else None
-        return inspect_local_dataset(confined)
+        """Scan local RELLIS-3D dataset root (unconditionally confined to allowed MCP roots)."""
+        target = root if root is not None else str(DataPaths.resolve().root)
+        confined = resolve_confined_path(target, check_descendants=True)
+        return inspect_local_dataset(str(confined))
 
     @mcp.tool()
     def rellis3d_evaluate_seg_2d(
@@ -155,14 +177,17 @@ def create_mcp_server():
         gt_dir: str,
         raw_gt_ids: bool = True,
         raw_pred_ids: bool = False,
+        split_manifest: str | None = None,
         strict: bool = True,
     ) -> dict[str, Any]:
         """Evaluate predicted 2D semantic segmentation PNG masks against RELLIS-3D GT masks."""
+        manifest_p = resolve_confined_path(split_manifest) if split_manifest is not None else None
         return evaluate_segmentation_dirs(
-            resolve_confined_path(pred_dir),
-            resolve_confined_path(gt_dir),
+            resolve_confined_path(pred_dir, check_descendants=True),
+            resolve_confined_path(gt_dir, check_descendants=True),
             raw_gt_ids=raw_gt_ids,
             raw_pred_ids=raw_pred_ids,
+            split_manifest=manifest_p,
             strict=strict,
         )
 
@@ -172,14 +197,17 @@ def create_mcp_server():
         gt_dir: str,
         raw_gt_ids: bool = True,
         raw_pred_ids: bool = True,
+        split_manifest: str | None = None,
         strict: bool = True,
     ) -> dict[str, Any]:
         """Evaluate predicted 3D SemanticKITTI `.label` files against RELLIS-3D LiDAR GT labels."""
+        manifest_p = resolve_confined_path(split_manifest) if split_manifest is not None else None
         return evaluate_lidar_segmentation_dirs(
-            resolve_confined_path(pred_dir),
-            resolve_confined_path(gt_dir),
+            resolve_confined_path(pred_dir, check_descendants=True),
+            resolve_confined_path(gt_dir, check_descendants=True),
             raw_gt_ids=raw_gt_ids,
             raw_pred_ids=raw_pred_ids,
+            split_manifest=manifest_p,
             strict=strict,
         )
 
@@ -189,14 +217,19 @@ def create_mcp_server():
         gt_dir: str,
         min_depth_m: float = 1.5,
         max_depth_m: float = 40.0,
+        min_coverage_pct: float = 95.0,
+        split_manifest: str | None = None,
         strict: bool = True,
     ) -> dict[str, Any]:
         """Evaluate predicted 16-bit mm PNG depth maps against GT depth PNGs."""
+        manifest_p = resolve_confined_path(split_manifest) if split_manifest is not None else None
         return evaluate_depth_dirs(
-            resolve_confined_path(pred_dir),
-            resolve_confined_path(gt_dir),
+            resolve_confined_path(pred_dir, check_descendants=True),
+            resolve_confined_path(gt_dir, check_descendants=True),
             min_depth_m=min_depth_m,
             max_depth_m=max_depth_m,
+            min_coverage_pct=min_coverage_pct,
+            split_manifest=manifest_p,
             strict=strict,
         )
 
@@ -207,7 +240,7 @@ def create_mcp_server():
         align: str = "se3",
         strict: bool = True,
     ) -> dict[str, Any]:
-        """Evaluate predicted TUM trajectory against GT trajectory (3D/2D ATE & RPE)."""
+        """Evaluate predicted TUM trajectory against GT trajectory (3D/2D ATE & full SE(3) RPE)."""
         est = Trajectory.from_tum(resolve_confined_path(pred_tum_path), strict=strict)
         gt = Trajectory.from_tum(resolve_confined_path(gt_tum_path), strict=strict)
         return evaluate_odometry(est, gt, align=align, strict=strict)
@@ -216,7 +249,7 @@ def create_mcp_server():
     def rellis3d_validate_report(
         report_path: str, require_submittable: bool = True
     ) -> dict[str, Any]:
-        """Validate a RELLIS-3D benchmark report JSON file against the submission schema."""
+        """Validate a RELLIS-3D benchmark report JSON file against the v1.0 submission schema."""
         p = resolve_confined_path(report_path)
         ok, errs = validate_report(p, require_submittable=require_submittable)
         return {"valid": ok, "errors": errs, "path": str(p)}

@@ -2,20 +2,22 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from pathlib import Path
 from typing import Any
 
 import numpy as np
 
+from rellis3d_devkit.eval.segmentation import load_manifest_keys
 from rellis3d_devkit.io.depth import load_depth_png16
 
-DEFAULT_RANGE_BINS: tuple[tuple[float, float], ...] = (
-    (1.5, 5.0),
-    (5.0, 10.0),
-    (10.0, 20.0),
-    (20.0, 40.0),
-)
+DEFAULT_RANGE_EDGES: tuple[float, ...] = (0.5, 1.5, 5.0, 10.0, 20.0, 40.0, 65.5)
+
+
+def _build_range_bins(min_depth_m: float, max_depth_m: float) -> list[tuple[float, float]]:
+    lo, hi = float(min_depth_m), float(max_depth_m)
+    edges = [lo] + [e for e in DEFAULT_RANGE_EDGES if lo < e < hi] + [hi]
+    return [(edges[i], edges[i + 1]) for i in range(len(edges) - 1)]
 
 
 def _summarize_depth_vectors(zp: np.ndarray, zg: np.ndarray) -> dict[str, Any]:
@@ -38,13 +40,26 @@ def _summarize_depth_vectors(zp: np.ndarray, zg: np.ndarray) -> dict[str, Any]:
     }
 
 
+def _compute_by_range(
+    zp: np.ndarray, zg: np.ndarray, range_bins: Sequence[tuple[float, float]]
+) -> dict[str, Any]:
+    by_range: dict[str, Any] = {}
+    last_idx = len(range_bins) - 1
+    for i, (lo, hi) in enumerate(range_bins):
+        # Half-open [lo, hi) except final bin which is closed [lo, hi] so exact max_depth is included
+        m = (zg >= lo) & (zg <= hi if i == last_idx else zg < hi)
+        if np.any(m):
+            by_range[f"{lo:g}-{hi:g}m"] = _summarize_depth_vectors(zp[m], zg[m])
+    return by_range
+
+
 def evaluate_depth_arrays(
     pred_m: np.ndarray,
     gt_m: np.ndarray,
     *,
     min_depth_m: float = 1.5,
     max_depth_m: float = 40.0,
-    range_bins: Sequence[tuple[float, float]] = DEFAULT_RANGE_BINS,
+    range_bins: Sequence[tuple[float, float]] | None = None,
 ) -> dict[str, Any]:
     """Evaluate a predicted metric depth map (m) against a GT metric depth map (m)."""
     p = np.asarray(pred_m, dtype=np.float64)
@@ -65,18 +80,27 @@ def evaluate_depth_arrays(
 
     zp = p[both]
     zg = g[both]
-    by_range = {}
-    for lo, hi in range_bins:
-        m = (zg >= lo) & (zg < hi)
-        if np.any(m):
-            by_range[f"{lo:.1f}-{hi:.1f}m"] = _summarize_depth_vectors(zp[m], zg[m])
+    bins = list(range_bins) if range_bins is not None else _build_range_bins(min_depth_m, max_depth_m)
     return {
         "n_gt": n_gt,
         "n_valid": n_valid,
         "coverage_pct": round(cov, 2),
         "overall": _summarize_depth_vectors(zp, zg),
-        "by_range": by_range,
+        "by_range": _compute_by_range(zp, zg, bins),
     }
+
+
+def _collect_depth_rel(directory: Path) -> dict[str, Path]:
+    root = directory.resolve()
+    out: dict[str, Path] = {}
+    for p in sorted(root.rglob("*.png")):
+        if not p.is_file():
+            continue
+        key = p.relative_to(root).with_suffix("").as_posix()
+        if key in out:
+            raise ValueError(f"Duplicate logical depth key '{key}' under {root}")
+        out[key] = p
+    return out
 
 
 def evaluate_depth_dirs(
@@ -85,61 +109,104 @@ def evaluate_depth_dirs(
     *,
     min_depth_m: float = 1.5,
     max_depth_m: float = 40.0,
+    min_coverage_pct: float = 95.0,
+    expected_keys: Iterable[str] | None = None,
+    split_manifest: str | Path | None = None,
     strict: bool = True,
 ) -> dict[str, Any]:
-    """Evaluate a directory of predicted 16-bit mm PNG depth maps against GT 16-bit mm PNGs."""
-    gt_map = {p.stem: p for p in sorted(Path(gt_dir).rglob("*.png")) if p.is_file()}
-    pred_map = {p.stem: p for p in sorted(Path(pred_dir).rglob("*.png")) if p.is_file()}
+    """Evaluate predicted 16-bit mm PNG depth maps against GT depth PNGs keyed by relative path.
+
+    Enforces pooled valid-pixel coverage >= ``min_coverage_pct`` so abstaining submissions
+    (e.g., predicting a single pixel and setting the rest to 0) cannot pass strict/submittable gates.
+    """
+    gt_map = _collect_depth_rel(Path(gt_dir))
+    pred_map = _collect_depth_rel(Path(pred_dir))
     if not gt_map:
         raise ValueError(f"No GT depth PNGs found in {gt_dir}")
 
-    missing = sorted(set(gt_map.keys()) - set(pred_map.keys()))
+    official_keys: set[str] | None = None
+    if split_manifest is not None:
+        official_keys = load_manifest_keys(split_manifest)
+    elif expected_keys is not None:
+        official_keys = {Path(k).with_suffix("").as_posix() for k in expected_keys}
+
+    if official_keys is not None:
+        missing_gt = sorted(official_keys - set(gt_map.keys()))
+        if strict and missing_gt:
+            raise ValueError(
+                f"GT directory missing {len(missing_gt)} official manifest keys (first 5: {missing_gt[:5]})."
+            )
+        target_keys = sorted(official_keys & set(gt_map.keys()))
+    else:
+        target_keys = sorted(gt_map.keys())
+
+    target_set = set(target_keys)
+    missing = sorted(target_set - set(pred_map.keys()))
+    extra = sorted(set(pred_map.keys()) - target_set)
     if strict and missing:
         raise ValueError(f"Missing {len(missing)} predicted depth PNGs (first 5: {missing[:5]}).")
+    if strict and extra:
+        raise ValueError(f"Found {len(extra)} unexpected predicted depth PNGs (first 5: {extra[:5]}).")
 
     zp_all: list[np.ndarray] = []
     zg_all: list[np.ndarray] = []
-    covs: list[float] = []
+    total_gt_px = 0
+    total_valid_px = 0
     evaluated = 0
-    for stem, gt_p in gt_map.items():
-        if stem not in pred_map:
+    for key in target_keys:
+        if key not in pred_map:
             continue
-        g = load_depth_png16(gt_p).astype(np.float64)
-        p = load_depth_png16(pred_map[stem]).astype(np.float64)
+        g = load_depth_png16(gt_map[key]).astype(np.float64)
+        p = load_depth_png16(pred_map[key]).astype(np.float64)
         if p.shape != g.shape:
-            raise ValueError(f"Shape mismatch on '{stem}': pred {p.shape} vs gt {g.shape}")
-        gt_valid = np.isfinite(g) & (g >= min_depth_m) & (g <= max_depth_m)
+            raise ValueError(f"Shape mismatch on '{key}': pred {p.shape} vs gt {g.shape}")
+        gt_valid = np.isfinite(g) & (g >= float(min_depth_m)) & (g <= float(max_depth_m))
         n_gt = int(np.count_nonzero(gt_valid))
         if n_gt == 0:
             continue
         both = gt_valid & np.isfinite(p) & (p > 0.05)
-        covs.append(100.0 * float(np.count_nonzero(both)) / float(n_gt))
-        if np.any(both):
+        n_val = int(np.count_nonzero(both))
+        total_gt_px += n_gt
+        total_valid_px += n_val
+        if n_val > 0:
             zp_all.append(p[both])
             zg_all.append(g[both])
         evaluated += 1
 
+    pooled_cov = round(100.0 * total_valid_px / float(total_gt_px), 4) if total_gt_px > 0 else 0.0
+    bins = _build_range_bins(min_depth_m, max_depth_m)
     if zp_all:
         zp = np.concatenate(zp_all)
         zg = np.concatenate(zg_all)
         overall = _summarize_depth_vectors(zp, zg)
-        by_range = {}
-        for lo, hi in DEFAULT_RANGE_BINS:
-            m = (zg >= lo) & (zg < hi)
-            if np.any(m):
-                by_range[f"{lo:.1f}-{hi:.1f}m"] = _summarize_depth_vectors(zp[m], zg[m])
+        by_range = _compute_by_range(zp, zg, bins)
     else:
         overall = {"n": 0}
         by_range = {}
 
+    official_verified = bool(
+        official_keys is not None
+        and len(missing) == 0
+        and len(extra) == 0
+        and evaluated == len(official_keys)
+    )
+    coverage_ok = bool(total_gt_px > 0 and pooled_cov >= float(min_coverage_pct))
+    submittable = bool(strict and official_verified and coverage_ok and overall.get("n", 0) > 0)
     return {
         "task": "depth_estimation",
         "strict": bool(strict),
-        "submittable": bool(strict and len(missing) == 0 and evaluated > 0),
-        "num_gt_frames": len(gt_map),
+        "official_split_verified": official_verified,
+        "submittable": submittable,
+        "min_depth_m": float(min_depth_m),
+        "max_depth_m": float(max_depth_m),
+        "min_coverage_pct_required": float(min_coverage_pct),
+        "num_gt_frames": len(target_keys),
         "num_evaluated_frames": evaluated,
         "missing_predictions": len(missing),
-        "coverage_pct": round(float(np.mean(covs)), 2) if covs else 0.0,
+        "extra_predictions": len(extra),
+        "total_gt_pixels": total_gt_px,
+        "total_valid_pixels": total_valid_px,
+        "coverage_pct": pooled_cov,
         "metrics": overall,
         "by_range": by_range,
     }

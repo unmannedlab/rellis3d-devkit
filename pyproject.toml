@@ -37,6 +37,7 @@ dependencies = [
 [project.optional-dependencies]
 bag = [
     "lz4>=4.3.0",
+    "opencv-python-headless>=4.8.0",
     "rosbags>=0.10.0",
 ]
 cv = [

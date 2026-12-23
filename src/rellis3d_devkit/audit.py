@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 from pathlib import Path
 from typing import Any
 
@@ -11,7 +12,15 @@ from rellis3d_devkit.calibration import Calibration
 from rellis3d_devkit.config import DataPaths
 from rellis3d_devkit.io.sequence import RellisSequence
 from rellis3d_devkit.ontology import Ontology
-from rellis3d_devkit.registry import list_sequences
+from rellis3d_devkit.registry import REGISTRY_DIR, list_sequences
+
+
+def _sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as fh:
+        for chunk in iter(lambda: fh.read(1024 * 1024), b""):
+            h.update(chunk)
+    return h.hexdigest()
 
 
 def _check(name: str, status: str, detail: str, metrics: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -19,37 +28,68 @@ def _check(name: str, status: str, detail: str, metrics: dict[str, Any] | None =
 
 
 def run_dataset_audit(data_root: str | Path | None = None) -> dict[str, Any]:
-    """Audit bundled calibration/ontology invariants and local RELLIS-3D data integrity."""
-    checks: list[dict[str, Any]] = []
+    """Audit calibration constants, local calibration hash, ontology, frame-ID sets, and registry completeness.
 
-    # 1. Bundled calibration SE(3) & vel2os1 sign check
-    cal = Calibration.load()
+    Partial local subsets are reported as ``INCOMPLETE`` rather than ``PASS``.
+    """
+    checks: list[dict[str, Any]] = []
+    paths = DataPaths.resolve(data_root)
+
+    # 1. Bundled 2026-12-22 calibration invariants (orthonormality, det=+1, confirmed constants, day shift)
+    cal0 = Calibration.for_sequence("00000")
+    cal2 = Calibration.for_sequence("00002")
+    cal_errs: list[str] = []
     max_ortho_err = 0.0
-    for f in cal.frames:
-        T = cal.get_transform("os1_lidar", f)
-        err = float(np.max(np.abs(T[:3, :3].T @ T[:3, :3] - np.eye(3))))
+    for f in cal0.frames:
+        T = cal0.get_transform("os1_lidar", f)
+        R = T[:3, :3]
+        err = float(np.max(np.abs(R.T @ R - np.eye(3))))
+        det = float(np.linalg.det(R))
         max_ortho_err = max(max_ortho_err, err)
-    T_os1_vel = cal.get_transform("os1_lidar", "velodyne")
+        if err > 1e-6 or abs(det - 1.0) > 1e-6:
+            cal_errs.append(f"Frame {f}: ortho_err={err:.2e}, det={det:.6f}")
+
+    T_os1_vel = cal0.get_transform("os1_lidar", "velodyne")
     vel_tz = float(T_os1_vel[2, 3])
-    if max_ortho_err < 1e-6 and vel_tz < 0.0:
+    if not (-0.25 < vel_tz < -0.18):
+        cal_errs.append(f"Unexpected T_os1_vel.t_z={vel_tz:.4f}m (expected ~ -0.2229m)")
+    if cal0.version != "2026-12-22":
+        cal_errs.append(f"Unexpected calibration version: {cal0.version}")
+    if not (167.0 < cal0.stereo.fB_px_m < 168.5):
+        cal_errs.append(f"Unexpected stereo fB={cal0.stereo.fB_px_m}")
+    if not (0.90 < cal0.stereo.static_affine_scale < 0.98 and 1.5 < cal0.stereo.static_affine_bias_px < 3.5):
+        cal_errs.append("Unexpected static stereo affine constants.")
+    if not np.any(cal0.basler.dist != 0.0):
+        cal_errs.append("Basler distortion vector is zero.")
+    R_vn_diff = cal2.get_transform("os1_lidar", "vectornav_imu")[:3, :3].T @ cal0.get_transform(
+        "os1_lidar", "vectornav_imu"
+    )[:3, :3]
+    vn_shift_deg = float(np.degrees(np.arccos(np.clip((np.trace(R_vn_diff) - 1.0) * 0.5, -1.0, 1.0))))
+    if not (2.8 < vn_shift_deg < 3.6):
+        cal_errs.append(f"Unexpected VN-300 day shift {vn_shift_deg:.2f} deg (expected ~3.22 deg)")
+
+    # Check local synced calibration YAML hash if present
+    local_calib = paths.calibration_dir / "calib_20261222.yaml"
+    if local_calib.is_file() and _sha256_file(local_calib) != _sha256_file(REGISTRY_DIR / "calib_20261222.yaml"):
+        cal_errs.append(f"Local calibration {local_calib} SHA-256 differs from bundled 2026-12-22 authority.")
+
+    if not cal_errs:
         checks.append(
             _check(
                 "calibration_invariants",
                 "PASS",
-                "All SE(3) frames orthonormal and T_os1_vel.t_z < 0 (non-inverted).",
-                {"max_ortho_err": round(max_ortho_err, 9), "T_os1_vel_tz_m": round(vel_tz, 4)},
+                "Confirmed 2026-12-22 SE(3) transforms, det=+1, distortion, stereo fB/affine, and VN-300 day shift verified.",
+                {
+                    "max_ortho_err": round(max_ortho_err, 9),
+                    "T_os1_vel_tz_m": round(vel_tz, 4),
+                    "vn300_day_shift_deg": round(vn_shift_deg, 3),
+                },
             )
         )
     else:
-        checks.append(
-            _check(
-                "calibration_invariants",
-                "FAIL",
-                f"Calibration invariant violation: max_ortho_err={max_ortho_err}, vel_tz={vel_tz}",
-            )
-        )
+        checks.append(_check("calibration_invariants", "FAIL", "; ".join(cal_errs)))
 
-    # 2. Ontology raw <-> contiguous bijection check
+    # 2. Ontology raw <-> contiguous bijection
     ont = Ontology.load()
     raw_ids = np.array([c.raw_id for c in ont.classes], dtype=np.int64)
     rt = ont.contiguous_to_raw(ont.raw_to_contiguous(raw_ids, strict=True))
@@ -58,61 +98,79 @@ def run_dataset_audit(data_root: str | Path | None = None) -> dict[str, Any]:
     else:
         checks.append(_check("ontology_bijection", "FAIL", "Ontology roundtrip mismatch."))
 
-    # 3. Local dataset inspection (sequences, modality parity, split disjointness)
-    paths = DataPaths.resolve(data_root)
-    seqs_present = []
-    parity_issues = []
+    # 3. Local sequence completeness & exact frame-ID set parity
+    seqs_present: list[dict[str, Any]] = []
+    parity_failures: list[str] = []
+    incomplete_notes: list[str] = []
     for sm in list_sequences():
         s = RellisSequence(sm.name, root=paths.root)
         mods = s.available_modalities()
-        if mods:
-            seqs_present.append({"sequence": sm.name, "modalities": mods})
-            # Check 1:1 depth vs 2D label parity when both exist
-            if (
-                "label_2d" in mods
-                and "depth_basler" in mods
-                and mods["label_2d"] != mods["depth_basler"]
-            ):
-                parity_issues.append(
-                    f"{sm.name}: label_2d({mods['label_2d']}) != depth_basler({mods['depth_basler']})"
-                )
-            if (
-                "os1_bin" in mods
-                and "os1_label" in mods
-                and mods["os1_bin"] != mods["os1_label"]
-            ):
-                parity_issues.append(
-                    f"{sm.name}: os1_bin({mods['os1_bin']}) != os1_label({mods['os1_label']})"
-                )
+        if not mods:
+            incomplete_notes.append(f"{sm.name}: missing")
+            continue
+        seqs_present.append({"sequence": sm.name, "modalities": mods})
 
-    if not seqs_present:
-        checks.append(
-            _check(
-                "local_sequences",
-                "INCOMPLETE",
-                f"No extracted RELLIS-3D sequences found under {paths.root}.",
+        # Exact frame-ID set parity between paired modalities
+        for m_a, m_b in (
+            ("label_2d", "depth_basler"),
+            ("depth_basler", "depth_fused"),
+            ("depth_fused", "depth_pure"),
+            ("nerian_left", "nerian_right"),
+            ("os1_bin", "os1_label"),
+            ("vel_bin", "vel_label"),
+        ):
+            if m_a in mods and m_b in mods:
+                sa = set(s._index[m_a].keys())
+                sb = set(s._index[m_b].keys())
+                if sa != sb:
+                    parity_failures.append(
+                        f"{sm.name}: frame-ID set mismatch {m_a}({len(sa)}) vs {m_b}({len(sb)}), "
+                        f"diff={len(sa ^ sb)}"
+                    )
+
+        # Completeness against registry totals
+        if mods.get("os1_bin", 0) != sm.lidar_scans:
+            incomplete_notes.append(
+                f"{sm.name}: os1_bin={mods.get('os1_bin', 0)}/{sm.lidar_scans}"
             )
-        )
-    elif parity_issues:
+        if mods.get("label_2d", 0) != sm.annotated_2d_frames:
+            incomplete_notes.append(
+                f"{sm.name}: label_2d={mods.get('label_2d', 0)}/{sm.annotated_2d_frames}"
+            )
+
+    if parity_failures:
         checks.append(
             _check(
                 "local_modality_parity",
-                "WARN",
-                f"Found {len(parity_issues)} modality count differences: {parity_issues[:3]}",
-                {"sequences_found": len(seqs_present), "issues": parity_issues},
+                "FAIL",
+                f"Frame-ID set mismatches detected: {parity_failures[:3]}",
+                {"failures": parity_failures},
+            )
+        )
+    elif not seqs_present:
+        checks.append(
+            _check("local_sequences", "INCOMPLETE", f"No extracted RELLIS-3D sequences found under {paths.root}.")
+        )
+    elif incomplete_notes:
+        checks.append(
+            _check(
+                "local_completeness",
+                "INCOMPLETE",
+                f"Partial local installation ({len(seqs_present)}/5 sequences present; {len(incomplete_notes)} registry counts incomplete).",
+                {"sequences_found": len(seqs_present), "incomplete": incomplete_notes[:10]},
             )
         )
     else:
         checks.append(
             _check(
-                "local_modality_parity",
+                "local_completeness",
                 "PASS",
-                f"Verified {len(seqs_present)} local sequences with exact modality parity.",
-                {"sequences_found": len(seqs_present), "sequences": seqs_present},
+                "All 5 sequences present with exact registry counts and 1:1 frame-ID set parity.",
+                {"sequences_found": len(seqs_present)},
             )
         )
 
-    # 4. Split disjointness check if train/val/test.lst exist locally
+    # 4. Official split presence & disjointness
     split_sets: dict[str, set[str]] = {}
     for sp_name in ("train.lst", "val.lst", "test.lst"):
         p = paths.find_split_file(sp_name)
@@ -120,8 +178,8 @@ def run_dataset_audit(data_root: str | Path | None = None) -> dict[str, Any]:
             split_sets[sp_name] = {
                 ln.strip().split()[0] for ln in p.read_text(encoding="utf-8").splitlines() if ln.strip()
             }
-    if len(split_sets) >= 2:
-        overlaps = {}
+    if len(split_sets) == 3:
+        overlaps: dict[str, int] = {}
         keys = sorted(split_sets)
         for i in range(len(keys)):
             for j in range(i + 1, len(keys)):
@@ -135,10 +193,19 @@ def run_dataset_audit(data_root: str | Path | None = None) -> dict[str, Any]:
                 _check(
                     "split_disjointness",
                     "PASS",
-                    "All present train/val/test split lists are strictly disjoint.",
+                    "All official train/val/test split lists present and strictly disjoint.",
                     {k: len(v) for k, v in split_sets.items()},
                 )
             )
+    else:
+        checks.append(
+            _check(
+                "split_disjointness",
+                "INCOMPLETE",
+                f"Found {len(split_sets)}/3 official image split files (train.lst, val.lst, test.lst).",
+                {"found": sorted(split_sets.keys())},
+            )
+        )
 
     counts: dict[str, int] = {}
     for c in checks:
