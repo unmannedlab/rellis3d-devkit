@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "rellis3d-devkit": {
+      "command": "rellis3d-devkit",
+      "args": ["agent", "mcp"],
+      "env": {
+        "RELLIS3D_DATA_ROOT": "~/rellis3d_dataset",
+        "RELLIS3D_MCP_ALLOWED_ROOTS": "~/rellis3d_dataset"
+      }
+    }
+  }
+}

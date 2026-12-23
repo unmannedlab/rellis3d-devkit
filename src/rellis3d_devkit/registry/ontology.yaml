@@ -1,0 +1,30 @@
+ontology_name: "rellis3d_20"
+ignore_index: 0
+traversability_groups:
+  0: "void_or_sky"
+  1: "smooth_traversable"
+  2: "rough_traversable"
+  3: "soft_or_wet_hazard"
+  4: "obstacle"
+
+classes:
+  - { id: 0,  raw_id: 0,  name: "void",     color: [0, 0, 0],       traversability: 0 }
+  - { id: 1,  raw_id: 1,  name: "dirt",     color: [108, 64, 20],   traversability: 1 }
+  - { id: 2,  raw_id: 3,  name: "grass",    color: [0, 102, 0],     traversability: 2 }
+  - { id: 3,  raw_id: 4,  name: "tree",     color: [0, 255, 0],     traversability: 4 }
+  - { id: 4,  raw_id: 5,  name: "pole",     color: [0, 153, 153],   traversability: 4 }
+  - { id: 5,  raw_id: 6,  name: "water",    color: [0, 128, 255],   traversability: 4 }
+  - { id: 6,  raw_id: 7,  name: "sky",      color: [0, 0, 255],     traversability: 0 }
+  - { id: 7,  raw_id: 8,  name: "vehicle",  color: [255, 255, 0],   traversability: 4 }
+  - { id: 8,  raw_id: 9,  name: "object",   color: [255, 0, 127],   traversability: 4 }
+  - { id: 9,  raw_id: 10, name: "asphalt",  color: [64, 64, 64],    traversability: 1 }
+  - { id: 10, raw_id: 12, name: "building", color: [255, 0, 0],     traversability: 4 }
+  - { id: 11, raw_id: 15, name: "log",      color: [102, 0, 0],     traversability: 4 }
+  - { id: 12, raw_id: 17, name: "person",   color: [204, 153, 255], traversability: 4 }
+  - { id: 13, raw_id: 18, name: "fence",    color: [102, 0, 204],   traversability: 4 }
+  - { id: 14, raw_id: 19, name: "bush",     color: [255, 153, 204], traversability: 4 }
+  - { id: 15, raw_id: 23, name: "concrete", color: [170, 170, 170], traversability: 1 }
+  - { id: 16, raw_id: 27, name: "barrier",  color: [41, 121, 255],  traversability: 4 }
+  - { id: 17, raw_id: 31, name: "puddle",   color: [134, 255, 239], traversability: 3 }
+  - { id: 18, raw_id: 33, name: "mud",      color: [99, 66, 34],    traversability: 3 }
+  - { id: 19, raw_id: 34, name: "rubble",   color: [110, 22, 138],  traversability: 4 }

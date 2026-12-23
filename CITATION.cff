@@ -1,0 +1,36 @@
+cff-version: 1.2.0
+title: "RELLIS-3D Devkit"
+message: "If you use RELLIS-3D or rellis3d-devkit in your research, please cite the RELLIS-3D paper."
+type: software
+authors:
+  - family-names: Jiang
+    given-names: Peng
+    affiliation: "Texas A&M University"
+  - family-names: Osteen
+    given-names: Philip
+    affiliation: "DEVCOM Army Research Laboratory"
+  - family-names: Wigness
+    given-names: Maggie
+    affiliation: "DEVCOM Army Research Laboratory"
+  - family-names: Saripalli
+    given-names: Srikanth
+    affiliation: "Texas A&M University"
+repository-code: "https://github.com/unmannedlab/rellis3d-devkit"
+url: "https://unmannedlab.org/research/RELLIS-3D"
+license: Apache-2.0
+preferred-citation:
+  type: conference-paper
+  title: "RELLIS-3D Dataset: Data, Benchmarks and Analysis"
+  authors:
+    - family-names: Jiang
+      given-names: Peng
+    - family-names: Osteen
+      given-names: Philip
+    - family-names: Wigness
+      given-names: Maggie
+    - family-names: Saripalli
+      given-names: Srikanth
+  collection-title: "2021 IEEE International Conference on Robotics and Automation (ICRA)"
+  year: 2021
+  doi: "10.1109/ICRA48506.2021.9561251"
+  url: "https://arxiv.org/abs/2011.12954"

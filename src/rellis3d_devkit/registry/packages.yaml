@@ -1,0 +1,152 @@
+packages:
+  - key: "ontology"
+    modality: "meta"
+    task: "ontology"
+    filename: "Rellis_3D_ontology.zip"
+    url: "https://huggingface.co/buckets/maskjp/RELLIS3D/resolve/Rellis_3D_ontology.zip"
+    size_bytes: 18235
+    description: "Official 20-class RELLIS-3D ontology YAML and color table."
+
+  - key: "image_examples"
+    modality: "rgb"
+    task: "example"
+    filename: "Rellis_3D_image_examples.zip"
+    url: "https://huggingface.co/buckets/maskjp/RELLIS3D/resolve/Rellis_3D_image_examples.zip"
+    size_bytes: 3634055
+    description: "Small sample of Basler RGB images with 2D semantic annotations."
+
+  - key: "lidar_example"
+    modality: "lidar"
+    task: "example"
+    filename: "Rellis_3D_lidar_example.zip"
+    url: "https://huggingface.co/buckets/maskjp/RELLIS3D/resolve/Rellis_3D_lidar_example.zip"
+    size_bytes: 25433049
+    description: "Small sample of Ouster OS1-64 point clouds with 3D semantic labels."
+
+  - key: "images_full"
+    modality: "rgb"
+    task: "segmentation_2d"
+    filename: "Rellis_3D_pylon_camera_node.zip"
+    url: "https://huggingface.co/buckets/maskjp/RELLIS3D/resolve/Rellis_3D_pylon_camera_node.zip"
+    size_bytes: 11610983413
+    description: "Full 13,556 Basler acA1920-50gc RGB images (1920x1200)."
+
+  - key: "image_labels_id"
+    modality: "rgb"
+    task: "segmentation_2d"
+    filename: "Rellis_3D_pylon_camera_node_label_id.zip"
+    url: "https://huggingface.co/buckets/maskjp/RELLIS3D/resolve/Rellis_3D_pylon_camera_node_label_id.zip"
+    size_bytes: 98850316
+    description: "2D semantic segmentation ID masks (6,234 unique annotated frames, raw RELLIS IDs)."
+
+  - key: "image_labels_color"
+    modality: "rgb"
+    task: "segmentation_2d"
+    filename: "Rellis_3D_pylon_camera_node_label_color.zip"
+    url: "https://huggingface.co/buckets/maskjp/RELLIS3D/resolve/Rellis_3D_pylon_camera_node_label_color.zip"
+    size_bytes: 125251719
+    description: "2D semantic segmentation RGB colorized masks."
+
+  - key: "image_split"
+    modality: "rgb"
+    task: "segmentation_2d"
+    filename: "Rellis_3D_image_split.zip"
+    url: "https://huggingface.co/buckets/maskjp/RELLIS3D/resolve/Rellis_3D_image_split.zip"
+    size_bytes: 44657
+    description: "Official train/val/test image split lists (5,957 frames)."
+
+  - key: "os1_bin"
+    modality: "lidar"
+    task: "segmentation_3d"
+    filename: "Rellis_3D_os1_cloud_node_kitti_bin.zip"
+    url: "https://huggingface.co/buckets/maskjp/RELLIS3D/resolve/Rellis_3D_os1_cloud_node_kitti_bin.zip"
+    size_bytes: 15037868425
+    description: "Full 13,556 Ouster OS1-64 point clouds in SemanticKITTI .bin format."
+
+  - key: "os1_labels"
+    modality: "lidar"
+    task: "segmentation_3d"
+    filename: "Rellis_3D_os1_cloud_node_semantickitti_label_id_20210614.zip"
+    url: "https://huggingface.co/buckets/maskjp/RELLIS3D/resolve/Rellis_3D_os1_cloud_node_semantickitti_label_id_20210614.zip"
+    size_bytes: 182265710
+    description: "Ouster OS1-64 3D semantic labels (fixed 2021-06-14 release)."
+
+  - key: "os1_color_ply"
+    modality: "lidar"
+    task: "segmentation_3d"
+    filename: "Rellis_3D_os1_cloud_node_color_ply.zip"
+    url: "https://huggingface.co/buckets/maskjp/RELLIS3D/resolve/Rellis_3D_os1_cloud_node_color_ply.zip"
+    size_bytes: 28252049064
+    description: "Ouster OS1-64 colored semantic PLY clouds."
+
+  - key: "vel_bin"
+    modality: "lidar"
+    task: "segmentation_3d"
+    filename: "Rellis_3D_vel_cloud_node_kitti_bin.zip"
+    url: "https://huggingface.co/buckets/maskjp/RELLIS3D/resolve/Rellis_3D_vel_cloud_node_kitti_bin.zip"
+    size_bytes: 5988250341
+    description: "Velodyne VLP-32C point clouds in SemanticKITTI .bin format."
+
+  - key: "vel_labels"
+    modality: "lidar"
+    task: "segmentation_3d"
+    filename: "Rellis_3D_vel_cloud_node_semantickitti_label_id.zip"
+    url: "https://huggingface.co/buckets/maskjp/RELLIS3D/resolve/Rellis_3D_vel_cloud_node_semantickitti_label_id.zip"
+    size_bytes: 150560702
+    description: "Velodyne VLP-32C semantic labels transferred from Ouster OS1-64."
+
+  - key: "lidar_poses"
+    modality: "odom"
+    task: "odometry"
+    filename: "Rellis_3D_lidar_poses_20210614.zip"
+    url: "https://huggingface.co/buckets/maskjp/RELLIS3D/resolve/calibration/Rellis_3D_lidar_poses_20210614.zip"
+    size_bytes: 609344
+    description: "Ouster LiDAR scan poses (poses.txt, fixed 2021-06-14 release)."
+
+  - key: "lidar_split"
+    modality: "lidar"
+    task: "segmentation_3d"
+    filename: "Rellis_3D_lidar_split.zip"
+    url: "https://huggingface.co/buckets/maskjp/RELLIS3D/resolve/Rellis_3D_lidar_split.zip"
+    size_bytes: 76774
+    description: "Official train/val/test LiDAR split lists."
+
+  - key: "calib_bundle"
+    modality: "calibration"
+    task: "calibration"
+    filename: "Rellis_3D_multi_sensor_calibration_20261222.zip"
+    url: "https://huggingface.co/buckets/maskjp/RELLIS3D/resolve/calibration/Rellis_3D_multi_sensor_calibration_20261222.zip"
+    size_bytes: 9185
+    description: "Confirmed 2026-12-22 complete multi-sensor calibration bundle (cameras, LiDARs, stereo, IMU, GPS, URDF)."
+
+  - key: "depth_basler_rgbd"
+    modality: "depth"
+    task: "rgbd_depth"
+    filename: "Rellis_3D_pylon_camera_node_depth_20261222.zip"
+    url: "https://huggingface.co/buckets/maskjp/RELLIS3D/resolve/depth/Rellis_3D_pylon_camera_node_depth_20261222.zip"
+    size_bytes: 3652993069
+    description: "Basler-aligned 1920x1200 dense RGB-D 16-bit mm PNGs (6,234 frames aligned with Basler RGB & 2D labels)."
+
+  - key: "depth_fused_os1_stereo"
+    modality: "depth"
+    task: "stereo_depth"
+    filename: "Rellis_3D_depth_fused_os1_stereo_20261222.zip"
+    url: "https://huggingface.co/buckets/maskjp/RELLIS3D/resolve/depth/Rellis_3D_depth_fused_os1_stereo_20261222.zip"
+    size_bytes: 3375663884
+    description: "Full Ouster OS1-64 + BridgeDepth Screened Poisson fused 800x592 16-bit mm PNGs (6,234 frames)."
+
+  - key: "depth_stereo_pure"
+    modality: "depth"
+    task: "stereo_depth"
+    filename: "Rellis_3D_stereo_depth_pure_20261222.zip"
+    url: "https://huggingface.co/buckets/maskjp/RELLIS3D/resolve/depth/Rellis_3D_stereo_depth_pure_20261222.zip"
+    size_bytes: 3429121045
+    description: "Pure static rig-calibrated BridgeDepth 800x592 16-bit mm PNGs (zero per-frame LiDAR leakage, 6,234 frames)."
+
+  - key: "nerian_rectified_stereo"
+    modality: "stereo"
+    task: "stereo_depth"
+    filename: "Rellis_3D_nerian_rectified_stereo_20261222.zip"
+    url: "https://huggingface.co/buckets/maskjp/RELLIS3D/resolve/depth/Rellis_3D_nerian_rectified_stereo_20261222.zip"
+    size_bytes: 9565311827
+    description: "Rectified Nerian Karmin2 800x592 RGB stereo pairs + nerian_camera_info.yaml + manifests (6,234 pairs)."

@@ -1,0 +1,11 @@
+RELLIS-3D Devkit (`rellis3d-devkit`)
+Copyright 2026 Texas A&M University & DEVCOM Army Research Laboratory
+
+This product includes software licensed under the Apache License, Version 2.0 (see LICENSE).
+
+Dataset Licensing Notice:
+All RELLIS-3D dataset files downloaded via this devkit (ROS bags, Ouster/Velodyne point
+clouds, Basler RGB imagery, 2D/3D semantic annotations, Nerian rectified stereo pairs,
+16-bit millimeter depth maps, and calibration artifacts) remain licensed under the
+Creative Commons Attribution-NonCommercial-ShareAlike 3.0 Unported License (CC BY-NC-SA 3.0):
+https://creativecommons.org/licenses/by-nc-sa/3.0/legalcode

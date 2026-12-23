@@ -1,0 +1,226 @@
+"""Core SDK tests: registries, 2026-12-22 calibration, 20-class ontology, I/O, and ROS bag reader."""
+
+from __future__ import annotations
+
+import struct
+import zipfile
+from pathlib import Path
+
+import numpy as np
+import pytest
+from PIL import Image
+
+from rellis3d_devkit import (
+    Calibration,
+    Ontology,
+    RellisBagReader,
+    RellisSequence,
+    Trajectory,
+    depth_to_uint16_mm,
+    get_package,
+    get_sequence,
+    list_packages,
+    list_sequences,
+    load_depth_png16,
+    save_depth_png16,
+)
+from rellis3d_devkit.download import extract_zip
+from rellis3d_devkit.geometry import make_se3
+from rellis3d_devkit.io.bag import iter_bag_indexed, peek_header_stamp, read_bag_index
+
+
+def test_registries_complete() -> None:
+    seqs = list_sequences()
+    assert [s.name for s in seqs] == ["00000", "00001", "00002", "00003", "00004"]
+    assert sum(s.lidar_scans for s in seqs) == 13556
+    assert sum(s.annotated_2d_frames for s in seqs) == 6234
+    assert get_sequence("2").name == "00002"
+    assert len(list_packages()) >= 18
+    assert get_package("depth_basler_rgbd").size_bytes > 3_000_000_000
+
+
+def test_calibration_se3_projections_and_day_shift() -> None:
+    cal0 = Calibration.for_sequence("00000")
+    cal2 = Calibration.for_sequence("00002")
+
+    # Cycle consistency and non-inverted vel2os1
+    T_os1_vel = cal0.get_transform("os1_lidar", "velodyne")
+    assert T_os1_vel[2, 3] < -0.1
+    T_roundtrip = cal0.get_transform("pylon_camera", "os1_lidar") @ cal0.get_transform("os1_lidar", "pylon_camera")
+    np.testing.assert_allclose(T_roundtrip, np.eye(4), atol=1e-12)
+
+    # VN-300 day-1 vs day-2 yaw shift (~3.22 deg)
+    T_vn_0 = cal0.get_transform("os1_lidar", "vectornav_imu")
+    T_vn_2 = cal2.get_transform("os1_lidar", "vectornav_imu")
+    R_diff = T_vn_2[:3, :3].T @ T_vn_0[:3, :3]
+    angle_deg = float(np.degrees(np.arccos(np.clip((np.trace(R_diff) - 1.0) / 2.0, -1.0, 1.0))))
+    assert 2.8 < angle_deg < 3.6
+
+    # Basler back-projection -> forward projection consistency
+    depth = np.zeros((1200, 1920), dtype=np.float32)
+    depth[500:700, 800:1100] = 10.0
+    pts_os1, _u, _v = cal0.backproject_basler_depth(depth, target_frame="os1_lidar", stride=10)
+    assert pts_os1.shape[0] > 100
+    _uv, z, valid = cal0.project_points_to_basler(pts_os1, source_frame="os1_lidar")
+    assert np.all(valid)
+    np.testing.assert_allclose(z, 10.0, atol=1e-4)
+
+    # Stereo disparity -> depth with static rig affine
+    disp = np.array([[0.0, 10.0]], dtype=np.float32)
+    d_raw = cal0.stereo.disparity_to_depth(disp, apply_static_affine=False)
+    d_cal = cal0.stereo.disparity_to_depth(disp, apply_static_affine=True)
+    assert d_raw[0, 0] == 0.0 and d_cal[0, 0] == 0.0
+    assert d_cal[0, 1] < d_raw[0, 1]  # positive bias increases disparity -> closer depth
+
+
+def test_ontology_bijection_and_colorize() -> None:
+    ont = Ontology.load()
+    assert ont.num_classes == 20
+    raw = np.array([[0, 1, 3, 19, 31, 34]], dtype=np.int64)
+    cont = ont.raw_to_contiguous(raw, strict=True)
+    assert cont.tolist() == [[0, 1, 2, 14, 17, 19]]
+    np.testing.assert_array_equal(ont.contiguous_to_raw(cont), raw)
+
+    rgb = ont.colorize(raw, is_raw=True)
+    assert rgb.shape == (1, 6, 3) and rgb.dtype == np.uint8
+    assert tuple(rgb[0, 2]) == (0, 102, 0)  # grass
+
+    trav = ont.to_traversability(raw, is_raw=True)
+    assert trav[0, 1] == 1  # dirt -> smooth_traversable
+    assert trav[0, 4] == 3  # puddle -> soft_or_wet_hazard
+
+    with pytest.raises(ValueError):
+        ont.raw_to_contiguous(np.array([999]), strict=True)
+
+
+def test_depth_png16_and_trajectory_roundtrip(tmp_path: Path) -> None:
+    d_in = np.array([[0.0, np.nan, 0.2, 1.234], [12.5, 65.5, 80.0, np.inf]], dtype=np.float32)
+    u16 = depth_to_uint16_mm(d_in, min_depth_m=0.5, max_depth_m=65.5)
+    assert u16[0, 0] == 0 and u16[0, 2] == 0 and u16[0, 3] == 1234 and u16[1, 2] == 0
+
+    p = save_depth_png16(tmp_path / "d.png", d_in)
+    d_out = load_depth_png16(p)
+    np.testing.assert_allclose(d_out[0, 3], 1.234, atol=1e-4)
+    np.testing.assert_allclose(d_out[1, 1], 65.5, atol=1e-4)
+    assert d_out[1, 2] == 0.0
+
+    poses = np.stack([make_se3(np.eye(3), [i * 1.5, 0.0, 0.0]) for i in range(5)], axis=0)
+    traj = Trajectory(timestamps=np.arange(5, dtype=np.float64) * 0.1, poses=poses)
+    assert abs(traj.total_length_m() - 6.0) < 1e-6
+    tum_p = traj.to_tum(tmp_path / "traj.tum")
+    traj_rt = Trajectory.from_tum(tum_p)
+    np.testing.assert_allclose(traj_rt.positions, traj.positions, atol=1e-5)
+    _R_mid, t_mid = traj_rt.interpolate(np.array([0.15]))
+    np.testing.assert_allclose(t_mid[0], [2.25, 0.0, 0.0], atol=1e-5)
+
+
+def test_sequence_loader_and_duplicate_label_dedup(tmp_path: Path) -> None:
+    seq_d = tmp_path / "Rellis-3D" / "00000"
+    for sub in (
+        "os1_cloud_node_kitti_bin",
+        "os1_cloud_node_semantickitti_label_id",
+        "pylon_camera_node",
+        "pylon_camera_node_label_id",
+        "pylon_camera_node_depth",
+    ):
+        (seq_d / sub).mkdir(parents=True)
+
+    stem = "frame001493-1581624802_049"
+    pts = np.ones((10, 4), dtype=np.float32)
+    pts.tofile(seq_d / "os1_cloud_node_kitti_bin" / "001493.bin")
+    np.full(10, 3, dtype=np.uint32).tofile(seq_d / "os1_cloud_node_semantickitti_label_id" / "001493.label")
+    Image.fromarray(np.full((16, 24, 3), 100, dtype=np.uint8)).save(seq_d / "pylon_camera_node" / f"{stem}.jpg")
+    # Simulate official 00000 stray duplicate .jpg alongside .png
+    Image.fromarray(np.full((16, 24), 3, dtype=np.uint8)).save(seq_d / "pylon_camera_node_label_id" / f"{stem}.png")
+    Image.fromarray(np.full((16, 24), 1, dtype=np.uint8)).save(seq_d / "pylon_camera_node_label_id" / f"{stem}.jpg")
+    save_depth_png16(seq_d / "pylon_camera_node_depth" / f"{stem}.png", np.full((16, 24), 5.0, dtype=np.float32))
+
+    seq = RellisSequence("00000", root=tmp_path)
+    assert seq.frame_ids(require=("rgb", "label_2d", "depth_basler", "os1_bin")) == [1493]
+    fr = seq.load_frame(1493)
+    assert fr.label_2d is not None and int(fr.label_2d[0, 0]) == 3  # preferred .png over stray .jpg!
+    assert fr.depth_basler is not None and abs(float(fr.depth_basler[0, 0]) - 5.0) < 1e-3
+    assert abs((fr.timestamp_s or 0.0) - 1581624802.049) < 1e-6
+
+
+def test_zip_slip_blocked_and_indexed_bag_reader(tmp_path: Path) -> None:
+    bad_zip = tmp_path / "evil.zip"
+    with zipfile.ZipFile(bad_zip, "w") as zf:
+        zf.writestr("../escape.txt", "boom")
+    with pytest.raises(RuntimeError, match="Unsafe zip member"):
+        extract_zip(bad_zip, tmp_path / "out")
+
+    # Build minimal indexed ROS 1 Bag v2.0
+    def _pack_fields(kv: dict) -> bytes:
+        return b"".join(
+            struct.pack("<I", len(k.encode() + b"=" + v)) + k.encode() + b"=" + v
+            for k, v in kv.items()
+        )
+
+    def _pack_rec(hkv: dict, data: bytes) -> bytes:
+        hb = _pack_fields(hkv)
+        return struct.pack("<I", len(hb)) + hb + struct.pack("<I", len(data)) + data
+
+    buf = bytearray(b"#ROSBAG V2.0\n")
+    hdr_pos = len(buf)
+    ph = _pack_rec(
+        {
+            "op": b"\x03",
+            "index_pos": struct.pack("<Q", 0),
+            "conn_count": struct.pack("<I", 1),
+            "chunk_count": struct.pack("<I", 2),
+        },
+        b" " * 64,
+    )
+    buf.extend(ph)
+    conn_rec = _pack_rec(
+        {"op": b"\x07", "conn": struct.pack("<I", 0), "topic": b"/nerian/left/image_raw"},
+        _pack_fields({"topic": b"/nerian/left/image_raw", "type": b"sensor_msgs/Image"}),
+    )
+    cmetas = []
+    for ts in (100, 200):
+        cpos = len(buf)
+        payload = struct.pack("<IIII", 1, ts, 500_000_000, 3) + b"cam"
+        sub = _pack_rec(
+            {"op": b"\x02", "conn": struct.pack("<I", 0), "time": struct.pack("<II", ts, 600_000_000)},
+            payload,
+        )
+        cb = conn_rec + sub
+        buf.extend(_pack_rec({"op": b"\x05", "compression": b"none", "size": struct.pack("<I", len(cb))}, cb))
+        cmetas.append((cpos, ts))
+    idx_pos = len(buf)
+    buf.extend(conn_rec)
+    for cpos, ts in cmetas:
+        buf.extend(
+            _pack_rec(
+                {
+                    "op": b"\x06",
+                    "ver": struct.pack("<I", 1),
+                    "chunk_pos": struct.pack("<Q", cpos),
+                    "start_time": struct.pack("<II", ts, 600_000_000),
+                    "end_time": struct.pack("<II", ts, 600_000_000),
+                    "count": struct.pack("<I", 1),
+                },
+                struct.pack("<II", 0, 1),
+            )
+        )
+    real_h = _pack_rec(
+        {
+            "op": b"\x03",
+            "index_pos": struct.pack("<Q", idx_pos),
+            "conn_count": struct.pack("<I", 1),
+            "chunk_count": struct.pack("<I", 2),
+        },
+        b" " * 64,
+    )
+    buf[hdr_pos : hdr_pos + len(real_h)] = real_h
+    bag_p = tmp_path / "test.bag"
+    bag_p.write_bytes(bytes(buf))
+
+    conns, chunks = read_bag_index(bag_p)
+    assert len(conns) == 1 and len(chunks) == 2
+    msgs = list(iter_bag_indexed(bag_p, topics=["/nerian/left/image_raw"], time_windows=[(199.0, 201.0)]))
+    assert len(msgs) == 1
+    assert abs(peek_header_stamp(msgs[0].raw) - 200.5) < 1e-6
+    reader = RellisBagReader(bag_p)
+    assert reader.topics == ["/nerian/left/image_raw"]

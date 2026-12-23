@@ -1,0 +1,87 @@
+dataset: "RELLIS-3D"
+hf_bucket: "hf://buckets/maskjp/RELLIS3D"
+hf_resolve_base: "https://huggingface.co/buckets/maskjp/RELLIS3D/resolve"
+
+sequences:
+  - name: "00000"
+    recording_date: "2020-02-13"
+    site: "trail_2"
+    bag_name: "20200213_trail_2.bag"
+    merged_bag_url: "https://huggingface.co/buckets/maskjp/RELLIS3D/resolve/bags/00000/00000_20210224.zip"
+    merged_bag_size_bytes: 24649479567
+    synced_bag_url: "https://huggingface.co/buckets/maskjp/RELLIS3D/resolve/bags/00000/00000_synced_20210224.zip"
+    synced_bag_size_bytes: 12939225504
+    lidar_scans: 2847
+    rgb_images: 2847
+    annotated_2d_frames: 1200
+    depth_frames: 1200
+    duration_s: 239.7
+    imu_day_group: "2020-02-13"
+    known_issues:
+      - "Official pylon_camera_node_label_id.zip contains a duplicate stem frame001493-1581624802_049 (.png and .jpg); 1,200 unique frames."
+      - "Dense close foreground brush causes higher pure-stereo MAE (1.60 m vs 1.03-1.24 m on other sequences)."
+
+  - name: "00001"
+    recording_date: "2020-02-13"
+    site: "trail_1"
+    bag_name: "20200213_trail_1.bag"
+    merged_bag_url: "https://huggingface.co/buckets/maskjp/RELLIS3D/resolve/bags/00001/00001_20210224.zip"
+    merged_bag_size_bytes: 17644388636
+    synced_bag_url: "https://huggingface.co/buckets/maskjp/RELLIS3D/resolve/bags/00001/00001_synced_20210224.zip"
+    synced_bag_size_bytes: 9151983308
+    lidar_scans: 2319
+    rgb_images: 2319
+    annotated_2d_frames: 1161
+    depth_frames: 1161
+    duration_s: 231.8
+    imu_day_group: "2020-02-13"
+    known_issues: []
+
+  - name: "00002"
+    recording_date: "2020-02-15"
+    site: "hill_1"
+    bag_name: "20200215_hill_1.bag"
+    merged_bag_url: "https://huggingface.co/buckets/maskjp/RELLIS3D/resolve/bags/00002/00002_20210224.zip"
+    merged_bag_size_bytes: 30188479934
+    synced_bag_url: "https://huggingface.co/buckets/maskjp/RELLIS3D/resolve/bags/00002/00002_synced_20210224.zip"
+    synced_bag_size_bytes: 14950000000
+    lidar_scans: 4147
+    rgb_images: 4147
+    annotated_2d_frames: 2074
+    depth_frames: 2074
+    duration_s: 414.5
+    imu_day_group: "2020-02-15"
+    known_issues:
+      - "Overcast sky / underexposed Nerian stereo on hill segments (compensated by Ouster-64 fusion)."
+
+  - name: "00003"
+    recording_date: "2020-02-13"
+    site: "trail_1_r"
+    bag_name: "20200213_trail_1_r.bag"
+    merged_bag_url: "https://huggingface.co/buckets/maskjp/RELLIS3D/resolve/bags/00003/00003_20210224.zip"
+    merged_bag_size_bytes: 16671447181
+    synced_bag_url: "https://huggingface.co/buckets/maskjp/RELLIS3D/resolve/bags/00003/00003_synced_20210224.zip"
+    synced_bag_size_bytes: 8500000000
+    lidar_scans: 2184
+    rgb_images: 2184
+    annotated_2d_frames: 900
+    depth_frames: 900
+    duration_s: 179.8
+    imu_day_group: "2020-02-13"
+    known_issues: []
+
+  - name: "00004"
+    recording_date: "2020-02-15"
+    site: "trail_1_day2"
+    bag_name: "20200215_trail_1.bag"
+    merged_bag_url: "https://huggingface.co/buckets/maskjp/RELLIS3D/resolve/bags/00004/00004_20210224.zip"
+    merged_bag_size_bytes: 15157999484
+    synced_bag_url: "https://huggingface.co/buckets/maskjp/RELLIS3D/resolve/bags/00004/00004_synced_20210224.zip"
+    synced_bag_size_bytes: 7500000000
+    lidar_scans: 2059
+    rgb_images: 2059
+    annotated_2d_frames: 899
+    depth_frames: 899
+    duration_s: 179.6
+    imu_day_group: "2020-02-15"
+    known_issues: []

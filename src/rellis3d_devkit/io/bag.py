@@ -1,0 +1,426 @@
+"""Zero-ROS pure-Python chunk-indexed ROS 1 Bag v2.0 reader for RELLIS-3D bags.
+
+Synchronizes streams strictly by ``std_msgs/Header.stamp`` (avoiding ~90 ms ROS
+transport skew between Basler RGB, Nerian stereo, and Ouster OS1-64 in RELLIS-3D bags).
+"""
+
+from __future__ import annotations
+
+import bz2
+import struct
+from collections.abc import Iterator, Sequence
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+
+
+@dataclass(frozen=True)
+class BagMessage:
+    topic: str
+    msgtype: str
+    bag_timestamp: float
+    raw: bytes
+
+
+@dataclass(frozen=True)
+class BagChunkInfo:
+    chunk_pos: int
+    start_time: float
+    end_time: float
+    conn_counts: dict[int, int]
+
+
+class _Buf:
+    def __init__(self, data: bytes) -> None:
+        self.data = data
+        self.pos = 0
+
+    def read_fmt(self, fmt: str) -> tuple[Any, ...]:
+        sz = struct.calcsize(fmt)
+        vals = struct.unpack_from(fmt, self.data, self.pos)
+        self.pos += sz
+        return vals
+
+    def read_u8(self) -> int:
+        return int(self.read_fmt("<B")[0])
+
+    def read_u32(self) -> int:
+        return int(self.read_fmt("<I")[0])
+
+    def read_str(self) -> str:
+        n = self.read_u32()
+        s = self.data[self.pos : self.pos + n].decode("utf-8", errors="replace")
+        self.pos += n
+        return s
+
+    def read_bytes(self) -> bytes:
+        n = self.read_u32()
+        b = self.data[self.pos : self.pos + n]
+        self.pos += n
+        return b
+
+    def read_header(self) -> tuple[int, float, str]:
+        seq, secs, nsecs = self.read_fmt("<III")
+        return int(seq), float(secs) + float(nsecs) * 1e-9, self.read_str()
+
+
+def peek_header_stamp(raw: bytes) -> float:
+    """Extract ``std_msgs/Header.stamp`` (seconds) in O(1) without decoding payload."""
+    _, secs, nsecs = struct.unpack_from("<III", raw, 0)
+    return float(secs) + float(nsecs) * 1e-9
+
+
+def decode_imu(raw: bytes) -> dict[str, Any]:
+    buf = _Buf(raw)
+    _, stamp, frame_id = buf.read_header()
+    ox, oy, oz, ow = buf.read_fmt("<4d")
+    buf.pos += 9 * 8
+    wx, wy, wz = buf.read_fmt("<3d")
+    buf.pos += 9 * 8
+    ax, ay, az = buf.read_fmt("<3d")
+    return {
+        "stamp": stamp,
+        "frame_id": frame_id,
+        "quat_xyzw": (ox, oy, oz, ow),
+        "gyro": (wx, wy, wz),
+        "accel": (ax, ay, az),
+    }
+
+
+def decode_image(raw: bytes) -> dict[str, Any]:
+    """Decode ``sensor_msgs/Image`` into an RGB uint8 numpy array."""
+    buf = _Buf(raw)
+    _, stamp, frame_id = buf.read_header()
+    height, width = buf.read_fmt("<II")
+    encoding = buf.read_str()
+    is_bigendian = bool(buf.read_u8())
+    step = buf.read_u32()
+    data = buf.read_bytes()
+    enc = encoding.lower()
+
+    if enc == "rgb8":
+        arr = np.frombuffer(data, dtype=np.uint8).reshape(height, step)[:, : width * 3]
+        img = arr.reshape(height, width, 3).copy()
+    elif enc == "bgr8":
+        arr = np.frombuffer(data, dtype=np.uint8).reshape(height, step)[:, : width * 3]
+        img = arr.reshape(height, width, 3)[:, :, ::-1].copy()
+    elif enc in ("mono8", "8uc1"):
+        arr = np.frombuffer(data, dtype=np.uint8).reshape(height, step)[:, :width]
+        img = arr.copy()
+    elif enc.startswith("bayer_"):
+        import cv2
+
+        arr = np.frombuffer(data, dtype=np.uint8).reshape(height, step)[:, :width]
+        bmap = {
+            "bayer_rggb8": cv2.COLOR_BAYER_BG2RGB,
+            "bayer_bggr8": cv2.COLOR_BAYER_RG2RGB,
+            "bayer_gbrg8": cv2.COLOR_BAYER_GR2RGB,
+            "bayer_grbg8": cv2.COLOR_BAYER_GB2RGB,
+        }
+        img = cv2.cvtColor(arr, bmap.get(enc, cv2.COLOR_BAYER_BG2RGB))
+    elif enc in ("mono16", "16uc1"):
+        dt = ">u2" if is_bigendian else "<u2"
+        img = (np.frombuffer(data, dtype=dt).reshape(height, width) >> 8).astype(np.uint8)
+    else:
+        raise ValueError(f"Unsupported ROS image encoding: {encoding}")
+
+    return {"stamp": stamp, "frame_id": frame_id, "encoding": encoding, "image": img}
+
+
+_PC2_DTYPE = {
+    1: np.int8,
+    2: np.uint8,
+    3: np.int16,
+    4: np.uint16,
+    5: np.int32,
+    6: np.uint32,
+    7: np.float32,
+    8: np.float64,
+}
+
+
+def decode_pointcloud2(raw: bytes) -> dict[str, Any]:
+    buf = _Buf(raw)
+    _, stamp, frame_id = buf.read_header()
+    height, width = buf.read_fmt("<II")
+    n_fields = buf.read_u32()
+    fields: dict[str, tuple[int, int, int]] = {}
+    for _ in range(n_fields):
+        fname = buf.read_str()
+        off, dt_id, cnt = buf.read_fmt("<IBI")
+        fields[fname] = (int(off), int(dt_id), int(cnt))
+    is_bigendian = bool(buf.read_u8())
+    point_step, _ = buf.read_fmt("<II")
+    cloud_bytes = buf.read_bytes()
+    n_pts = int(height) * int(width)
+    endian = ">" if is_bigendian else "<"
+    pts = np.zeros((n_pts, 4), dtype=np.float32)
+
+    if n_pts > 0 and len(cloud_bytes) >= n_pts * point_step:
+        raw_u8 = np.frombuffer(cloud_bytes[: n_pts * point_step], dtype=np.uint8).reshape(
+            n_pts, point_step
+        )
+        for col, fname in enumerate(("x", "y", "z")):
+            if fname in fields:
+                off, dt_id, _ = fields[fname]
+                dt = np.dtype(_PC2_DTYPE[dt_id]).newbyteorder(endian)
+                pts[:, col] = raw_u8[:, off : off + dt.itemsize].view(dt).ravel().astype(np.float32)
+        for iname in ("intensity", "reflectivity", "i"):
+            if iname in fields:
+                off, dt_id, _ = fields[iname]
+                dt = np.dtype(_PC2_DTYPE[dt_id]).newbyteorder(endian)
+                pts[:, 3] = raw_u8[:, off : off + dt.itemsize].view(dt).ravel().astype(np.float32)
+                break
+
+    finite = np.all(np.isfinite(pts[:, :3]), axis=1)
+    return {"stamp": stamp, "frame_id": frame_id, "points": pts[finite]}
+
+
+def _parse_fields(blob: bytes) -> dict[str, bytes]:
+    fields: dict[str, bytes] = {}
+    pos = 0
+    n = len(blob)
+    while pos + 4 <= n:
+        (flen,) = struct.unpack_from("<I", blob, pos)
+        pos += 4
+        entry = blob[pos : pos + flen]
+        pos += flen
+        eq = entry.find(b"=")
+        if eq >= 0:
+            fields[entry[:eq].decode("ascii", errors="ignore")] = entry[eq + 1 :]
+    return fields
+
+
+def _iter_records(blob: bytes) -> Iterator[tuple[dict[str, bytes], bytes]]:
+    pos = 0
+    n = len(blob)
+    while pos + 4 <= n:
+        (hlen,) = struct.unpack_from("<I", blob, pos)
+        pos += 4
+        if pos + hlen + 4 > n:
+            break
+        hdr = _parse_fields(blob[pos : pos + hlen])
+        pos += hlen
+        (dlen,) = struct.unpack_from("<I", blob, pos)
+        pos += 4
+        data = blob[pos : pos + dlen]
+        pos += dlen
+        yield hdr, data
+
+
+def _decompress_chunk(comp: str, raw: bytes) -> bytes:
+    if comp == "none":
+        return raw
+    if comp == "bz2":
+        return bz2.decompress(raw)
+    if comp == "lz4":
+        try:
+            import lz4.frame
+        except ImportError as exc:
+            raise RuntimeError(
+                "LZ4-compressed ROS bag requires `lz4`. Install with: `pip install 'rellis3d-devkit[bag]'`"
+            ) from exc
+        return lz4.frame.decompress(raw)
+    raise RuntimeError(f"Unsupported ROS bag compression: {comp}")
+
+
+def read_bag_index(bag_path: str | Path) -> tuple[dict[int, tuple[str, str]], list[BagChunkInfo]]:
+    """Read connections and ChunkInfo index from the ROS 1 V2.0 bag footer."""
+    conns: dict[int, tuple[str, str]] = {}
+    chunks: list[BagChunkInfo] = []
+    with Path(bag_path).open("rb") as f:
+        magic = f.readline()
+        if not magic.startswith(b"#ROSBAG V2.0"):
+            raise ValueError(f"{bag_path} is not a ROS 1 V2.0 bag file.")
+        hb = f.read(4)
+        if len(hb) < 4:
+            return conns, chunks
+        (hlen,) = struct.unpack("<I", hb)
+        hdr = _parse_fields(f.read(hlen))
+        f.read(4)  # dlen
+        if hdr.get("op", b"\x00")[0] != 0x03 or "index_pos" not in hdr:
+            return conns, chunks
+        (index_pos,) = struct.unpack("<Q", hdr["index_pos"])
+        if index_pos == 0:
+            return conns, chunks
+
+        f.seek(index_pos)
+        while True:
+            b = f.read(4)
+            if len(b) < 4:
+                break
+            (hl,) = struct.unpack("<I", b)
+            h = _parse_fields(f.read(hl))
+            (dl,) = struct.unpack("<I", f.read(4))
+            data = f.read(dl)
+            op = h.get("op", b"\x00")[0]
+            if op == 0x07:
+                (cid,) = struct.unpack("<I", h["conn"])
+                topic = h["topic"].decode("utf-8", errors="replace")
+                cdata = _parse_fields(data)
+                mtype = cdata.get("type", b"").decode("utf-8", errors="replace")
+                conns[cid] = (topic, mtype)
+            elif op == 0x06:
+                (cpos,) = struct.unpack("<Q", h["chunk_pos"])
+                st_s, st_ns = struct.unpack("<II", h["start_time"])
+                et_s, et_ns = struct.unpack("<II", h["end_time"])
+                (cnt,) = struct.unpack("<I", h["count"])
+                cc: dict[int, int] = {}
+                for i in range(cnt):
+                    cid_i, c_i = struct.unpack_from("<II", data, i * 8)
+                    cc[cid_i] = c_i
+                chunks.append(
+                    BagChunkInfo(
+                        chunk_pos=int(cpos),
+                        start_time=float(st_s) + float(st_ns) * 1e-9,
+                        end_time=float(et_s) + float(et_ns) * 1e-9,
+                        conn_counts=cc,
+                    )
+                )
+    chunks.sort(key=lambda c: c.start_time)
+    return conns, chunks
+
+
+def iter_bag_indexed(
+    bag_path: str | Path,
+    topics: Sequence[str] | None = None,
+    time_windows: Sequence[tuple[float, float]] | None = None,
+) -> Iterator[BagMessage]:
+    """Iterate ROS 1 bag messages using ChunkInfo seeking to skip irrelevant topics/windows."""
+    conns, chunks = read_bag_index(bag_path)
+    topic_set = set(topics) if topics is not None else None
+    if not chunks or not conns:
+        # Sequential fallback for unindexed bags
+        with Path(bag_path).open("rb") as f:
+            magic = f.readline()
+            if not magic.startswith(b"#ROSBAG V2.0"):
+                raise ValueError(f"{bag_path} is not a ROS 1 V2.0 bag file.")
+            conns_s: dict[int, tuple[str, str]] = {}
+            while True:
+                hb = f.read(4)
+                if len(hb) < 4:
+                    break
+                (hl,) = struct.unpack("<I", hb)
+                h = _parse_fields(f.read(hl))
+                (dl,) = struct.unpack("<I", f.read(4))
+                op = h.get("op", b"\x00")[0]
+                if op == 0x07:
+                    (cid,) = struct.unpack("<I", h["conn"])
+                    t = h["topic"].decode("utf-8", errors="replace")
+                    cd = _parse_fields(f.read(dl))
+                    conns_s[cid] = (t, cd.get("type", b"").decode("utf-8", errors="replace"))
+                elif op == 0x05:
+                    comp = h.get("compression", b"none").decode("ascii", errors="ignore")
+                    chunk_bytes = _decompress_chunk(comp, f.read(dl))
+                    for sh, sd in _iter_records(chunk_bytes):
+                        sop = sh.get("op", b"\x00")[0]
+                        if sop == 0x07:
+                            (cid,) = struct.unpack("<I", sh["conn"])
+                            t = sh["topic"].decode("utf-8", errors="replace")
+                            cd = _parse_fields(sd)
+                            conns_s[cid] = (t, cd.get("type", b"").decode("utf-8", errors="replace"))
+                        elif sop == 0x02:
+                            (cid,) = struct.unpack("<I", sh["conn"])
+                            if cid in conns_s:
+                                t, mt = conns_s[cid]
+                                if topic_set is None or t in topic_set:
+                                    s, ns = struct.unpack("<II", sh["time"])
+                                    yield BagMessage(t, mt, float(s) + float(ns) * 1e-9, sd)
+                elif op == 0x02:
+                    (cid,) = struct.unpack("<I", h["conn"])
+                    data = f.read(dl)
+                    if cid in conns_s:
+                        t, mt = conns_s[cid]
+                        if topic_set is None or t in topic_set:
+                            s, ns = struct.unpack("<II", h["time"])
+                            yield BagMessage(t, mt, float(s) + float(ns) * 1e-9, data)
+                else:
+                    f.seek(dl, 1)
+        return
+
+    wanted = {cid for cid, (t, _) in conns.items() if topic_set is None or t in topic_set}
+    if not wanted:
+        return
+
+    merged: list[tuple[float, float]] | None = None
+    if time_windows:
+        sw = sorted((float(a), float(b)) for a, b in time_windows)
+        merged = [sw[0]]
+        for a, b in sw[1:]:
+            if a <= merged[-1][1]:
+                merged[-1] = (merged[-1][0], max(merged[-1][1], b))
+            else:
+                merged.append((a, b))
+
+    selected: list[BagChunkInfo] = []
+    w_idx = 0
+    for ch in chunks:
+        if not any(cid in ch.conn_counts for cid in wanted):
+            continue
+        if merged is not None:
+            while w_idx < len(merged) and merged[w_idx][1] < ch.start_time:
+                w_idx += 1
+            if w_idx >= len(merged):
+                break
+            if ch.end_time < merged[w_idx][0]:
+                continue
+        selected.append(ch)
+
+    with Path(bag_path).open("rb") as f:
+        for ch in selected:
+            f.seek(ch.chunk_pos)
+            hb = f.read(4)
+            if len(hb) < 4:
+                continue
+            (hl,) = struct.unpack("<I", hb)
+            h = _parse_fields(f.read(hl))
+            (dl,) = struct.unpack("<I", f.read(4))
+            if h.get("op", b"\x00")[0] != 0x05:
+                continue
+            comp = h.get("compression", b"none").decode("ascii", errors="ignore")
+            chunk_bytes = _decompress_chunk(comp, f.read(dl))
+            for sh, sd in _iter_records(chunk_bytes):
+                if sh.get("op", b"\x00")[0] != 0x02:
+                    continue
+                (cid,) = struct.unpack("<I", sh["conn"])
+                if cid not in wanted:
+                    continue
+                t, mt = conns[cid]
+                s, ns = struct.unpack("<II", sh["time"])
+                yield BagMessage(t, mt, float(s) + float(ns) * 1e-9, sd)
+
+
+class RellisBagReader:
+    """High-level wrapper for inspecting topics and streaming synced frames from a RELLIS-3D `.bag`."""
+
+    def __init__(self, bag_path: str | Path) -> None:
+        self.bag_path = Path(bag_path)
+        if not self.bag_path.is_file():
+            raise FileNotFoundError(f"ROS 1 bag not found: {self.bag_path}")
+        self.connections, self.chunks = read_bag_index(self.bag_path)
+
+    @property
+    def topics(self) -> list[str]:
+        return sorted({t for t, _ in self.connections.values()})
+
+    @property
+    def time_range(self) -> tuple[float, float]:
+        if not self.chunks:
+            return (0.0, 0.0)
+        return (self.chunks[0].start_time, self.chunks[-1].end_time)
+
+    def iter_messages(
+        self,
+        topics: Sequence[str] | None = None,
+        *,
+        start_offset_s: float = 0.0,
+        duration_s: float | None = None,
+    ) -> Iterator[BagMessage]:
+        windows = None
+        if self.chunks and (start_offset_s > 0.0 or duration_s is not None):
+            t0 = self.chunks[0].start_time + float(start_offset_s)
+            t1 = t0 + float(duration_s) if duration_s is not None else self.chunks[-1].end_time + 1.0
+            windows = [(t0, t1)]
+        yield from iter_bag_indexed(self.bag_path, topics=topics, time_windows=windows)
