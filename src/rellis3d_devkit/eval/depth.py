@@ -151,7 +151,7 @@ def evaluate_depth_arrays(
     if p.shape != g.shape:
         raise ValueError(f"Depth shape mismatch: pred {p.shape} vs gt {g.shape}")
 
-    gt_valid = np.isfinite(g) & (g >= float(min_depth_m)) & (g <= float(max_depth_m))
+    gt_valid = np.isfinite(g) & (g > 0.0) & (g >= float(min_depth_m)) & (g <= float(max_depth_m))
     n_gt = int(np.count_nonzero(gt_valid))
     if n_gt == 0:
         return {"n_gt": 0, "n_valid": 0, "coverage_pct": 0.0, "overall": {"n": 0}, "by_range": {}}
@@ -262,7 +262,7 @@ def evaluate_depth_dirs(
         p = load_depth_png16(pred_map[key]).astype(np.float64)
         if p.shape != g.shape:
             raise ValueError(f"Shape mismatch on '{key}': pred {p.shape} vs gt {g.shape}")
-        gt_valid = np.isfinite(g) & (g >= float(min_depth_m)) & (g <= float(max_depth_m))
+        gt_valid = np.isfinite(g) & (g > 0.0) & (g >= float(min_depth_m)) & (g <= float(max_depth_m))
         n_gt = int(np.count_nonzero(gt_valid))
         if n_gt == 0:
             continue

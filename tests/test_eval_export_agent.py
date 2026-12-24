@@ -274,3 +274,23 @@ def test_cli_agent_installer_and_mcp_confinement(tmp_path: Path, monkeypatch: py
         resolve_confined_path("/etc/passwd")
     inv = inspect_local_dataset(str(allowed))
     assert inv["sequences_found"] == 0
+
+
+def test_from_kitti_missing_times_file_raises(tmp_path: Path) -> None:
+    np.savetxt(tmp_path / "poses.txt", np.tile(np.eye(4)[:3].ravel(), (3, 1)))
+    with pytest.raises(FileNotFoundError, match="typo.txt"):
+        Trajectory.from_kitti(tmp_path / "poses.txt", times_path=tmp_path / "typo.txt")
+    assert Trajectory.from_kitti(tmp_path / "poses.txt").timestamps_synthetic is True
+
+
+def test_depth_eval_zero_min_depth_skips_invalid_gt(tmp_path: Path) -> None:
+    """0 encodes invalid GT, so it is never evaluated even when min_depth_m is 0."""
+    gt = np.array([[0.0, 0.0, 10.0, 20.0]], dtype=np.float32)
+    pred = np.array([[5.0, 0.0, 10.0, 21.0]], dtype=np.float32)
+    save_depth_png16(tmp_path / "g" / "a.png", gt)
+    save_depth_png16(tmp_path / "p" / "a.png", pred)
+    res = evaluate_depth_dirs(tmp_path / "p", tmp_path / "g", min_depth_m=0.0, strict=False)
+    assert (res["total_gt_pixels"], res["total_valid_pixels"]) == (2, 2)
+    assert res["metrics"]["mae_m"] == 0.5
+    assert res["metrics"] == evaluate_depth_arrays(pred, gt, min_depth_m=0.0)["overall"]
+    json.dumps(res, allow_nan=False)

@@ -81,7 +81,9 @@ class Trajectory:
         synthetic = False
         if timestamps is not None:
             ts = np.asarray(timestamps, dtype=np.float64).ravel()
-        elif times_path is not None and Path(times_path).is_file():
+        elif times_path is not None:
+            if not Path(times_path).is_file():
+                raise FileNotFoundError(f"Timestamps file not found: {times_path}")
             ts = np.loadtxt(str(times_path), dtype=np.float64).ravel()
         else:
             ts = np.arange(n, dtype=np.float64) / float(hz)
