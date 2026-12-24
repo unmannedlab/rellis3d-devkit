@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import tracemalloc
 from pathlib import Path
 
 import numpy as np
@@ -20,6 +21,7 @@ from rellis3d_devkit.agent.mcp_server import (
 from rellis3d_devkit.cli import app
 from rellis3d_devkit.eval import (
     build_benchmark_report,
+    evaluate_depth_arrays,
     evaluate_depth_dirs,
     evaluate_lidar_segmentation_dirs,
     evaluate_odometry,
@@ -29,6 +31,101 @@ from rellis3d_devkit.eval import (
 )
 from rellis3d_devkit.export import export_kitti_sequence, export_rgbd_ply
 from rellis3d_devkit.geometry import make_se3
+from rellis3d_devkit.io.depth import load_depth_png16
+
+
+def test_depth_dirs_streaming_matches_pooled_metrics(tmp_path: Path) -> None:
+    """Frame-by-frame accumulation must equal metrics computed on all pixels pooled together."""
+    rng = np.random.default_rng(0)
+    preds, gts = [], []
+    for i in range(5):
+        gt = rng.uniform(0.6, 45.0, (40, 61)).astype(np.float32)
+        gt[0, 0], gt[0, 1] = 1.5, 40.0  # range endpoints
+        pred = np.clip(gt * rng.normal(1.0, 0.03 * (i + 1), gt.shape), 0.6, 65.0).astype(np.float32)
+        pred[1, :4] = 0.0  # invalid predictions
+        for name, arr, pool in (("p", pred, preds), ("g", gt, gts)):
+            path = tmp_path / name / f"{i}.png"
+            save_depth_png16(path, arr)
+            pool.append(load_depth_png16(path))
+    for n in (5, 4):
+        if n == 4:
+            (tmp_path / "p" / "4.png").unlink()
+        res = evaluate_depth_dirs(tmp_path / "p", tmp_path / "g", strict=False)
+        ref = evaluate_depth_arrays(np.stack(preds[:n]), np.stack(gts[:n]))
+        assert res["num_evaluated_frames"] == n
+        assert res["total_gt_pixels"] == ref["n_gt"]
+        assert res["total_valid_pixels"] == ref["n_valid"]
+        # Means may differ in the last rounded digit (summation order); everything else is exact
+        assert res["by_range"].keys() == ref["by_range"].keys()
+        pairs = [(res["metrics"], ref["overall"])]
+        pairs += [(res["by_range"][k], ref["by_range"][k]) for k in ref["by_range"]]
+        for got, want in pairs:
+            assert got.keys() == want.keys()
+            for k in want:
+                if k in ("mae_m", "rmse_m", "abs_rel"):
+                    assert got[k] == pytest.approx(want[k], abs=1.01e-4)
+                else:
+                    assert got[k] == want[k], k
+
+
+def test_depth_dirs_memory_does_not_grow_with_frames(tmp_path: Path) -> None:
+    shape = (300, 400)
+    gt = np.random.default_rng(0).uniform(2.0, 39.0, shape).astype(np.float32)
+
+    def peak_bytes(n: int) -> int:
+        root = tmp_path / str(n)
+        for i in range(n):
+            save_depth_png16(root / "g" / f"{i}.png", gt)
+            save_depth_png16(root / "p" / f"{i}.png", gt)
+        tracemalloc.start()
+        try:
+            evaluate_depth_dirs(root / "p", root / "g", strict=False)
+            return tracemalloc.get_traced_memory()[1]
+        finally:
+            tracemalloc.stop()
+
+    # Retaining pixels would add at least 10 frames x 2 float64 maps
+    assert peak_bytes(12) - peak_bytes(2) < 2 * gt.size * 8
+
+
+def test_depth_dirs_percentage_ties_and_empty_predictions(tmp_path: Path) -> None:
+    gt = np.full((1, 160), 10.0, dtype=np.float32)
+    pred = np.full((1, 160), 20.0, dtype=np.float32)
+    pred[0, :23] = 10.0  # 23/160 = 14.375%, a rounding tie
+    save_depth_png16(tmp_path / "g" / "a.png", gt)
+    save_depth_png16(tmp_path / "p" / "a.png", pred)
+    res = evaluate_depth_dirs(tmp_path / "p", tmp_path / "g", strict=False)
+    assert res["metrics"] == evaluate_depth_arrays(pred, gt)["overall"]
+
+    save_depth_png16(tmp_path / "p" / "a.png", np.zeros_like(gt))
+    res = evaluate_depth_dirs(tmp_path / "p", tmp_path / "g", strict=False)
+    assert (res["metrics"], res["by_range"], res["coverage_pct"]) == ({"n": 0}, {}, 0.0)
+
+
+def test_cli_odometry_export_eval_validate(tmp_path: Path) -> None:
+    """The documented `export tum-traj` -> `eval odom` -> `eval validate` flow is submittable."""
+    seq = tmp_path / "Rellis-3D" / "00000"
+    seq.mkdir(parents=True)
+    poses = np.tile(np.eye(4)[:3].ravel(), (20, 1))
+    poses[:, 3] = np.arange(20) * 0.1
+    np.savetxt(seq / "poses.txt", poses)
+    gt, rep = str(tmp_path / "gt.txt"), str(tmp_path / "odom.json")
+    export = ["export", "tum-traj", "00000", "--root", str(tmp_path), "-o", gt]
+    runner = CliRunner()
+    assert runner.invoke(app, export).exit_code != 0  # poses.txt alone has no real timestamps
+    np.savetxt(seq / "times.txt", 1581624652.75 + np.arange(20) * 0.1, fmt="%.6f")
+    for cmd in (export, ["eval", "odom", "--pred", gt, "--gt", gt, "-o", rep], ["eval", "validate", rep]):
+        res = runner.invoke(app, cmd)
+        assert res.exit_code == 0, res.output
+
+
+@pytest.mark.parametrize("errs_mm", [[250], [0, 100, 300], [0, 100, 301, 900], [5, 5, 5, 5]])
+def test_depth_dirs_median_odd_and_even(tmp_path: Path, errs_mm: list[int]) -> None:
+    gt = np.full((1, len(errs_mm)), 10.0, dtype=np.float32)
+    save_depth_png16(tmp_path / "g" / "a.png", gt)
+    save_depth_png16(tmp_path / "p" / "a.png", gt + np.array([errs_mm], dtype=np.float32) / 1000.0)
+    res = evaluate_depth_dirs(tmp_path / "p", tmp_path / "g", strict=False)
+    assert res["metrics"]["med_err_m"] == round(float(np.median(errs_mm)) / 1000.0, 4)
 
 
 def test_evaluators_and_submission_validator(tmp_path: Path) -> None:

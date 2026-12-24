@@ -55,13 +55,86 @@ def _compute_by_range(
     zp: np.ndarray, zg: np.ndarray, range_bins: Sequence[tuple[float, float]]
 ) -> dict[str, Any]:
     by_range: dict[str, Any] = {}
-    last_idx = len(range_bins) - 1
     for i, (lo, hi) in enumerate(range_bins):
-        # Half-open [lo, hi) except final bin which is closed [lo, hi] so exact max_depth is included
-        m = (zg >= lo) & (zg <= hi if i == last_idx else zg < hi)
+        m = _range_mask(zg, range_bins, i)
         if np.any(m):
             by_range[f"{lo:g}-{hi:g}m"] = _summarize_depth_vectors(zp[m], zg[m])
     return by_range
+
+
+class _DepthErrorAccumulator:
+    """Constant-memory equivalent of ``_summarize_depth_vectors`` for uint16-millimeter depth maps.
+
+    Counts, percentages, and the median are exact: errors between two millimeter-quantized maps are
+    integers in ``[0, 65535]``, so a 65,536-bin histogram is lossless. Means come from running sums,
+    so floating-point summation order can flip the last reported digit when a mean sits on a
+    rounding boundary.
+    """
+
+    def __init__(self) -> None:
+        self.n = 0
+        self._sum_abs = 0.0
+        self._sum_sq = 0.0
+        self._sum_abs_rel = 0.0
+        self._hits = np.zeros(5, dtype=np.int64)  # ratio <1.05, <1.10, <1.25; error <0.25 m, <0.50 m
+        self._hist_mm = np.zeros(65536, dtype=np.int64)
+
+    def update(self, zp: np.ndarray, zg: np.ndarray) -> None:
+        if zg.size == 0:
+            return
+        abs_dz = np.abs(zp - zg)
+        ratio = np.maximum(zp / zg, zg / zp)
+        self.n += int(zg.size)
+        self._sum_abs += float(np.sum(abs_dz))
+        self._sum_sq += float(np.sum(abs_dz * abs_dz))
+        self._sum_abs_rel += float(np.sum(abs_dz / zg))
+        self._hits += [
+            np.count_nonzero(ratio < 1.05),
+            np.count_nonzero(ratio < 1.10),
+            np.count_nonzero(ratio < 1.25),
+            np.count_nonzero(abs_dz < 0.25),
+            np.count_nonzero(abs_dz < 0.50),
+        ]
+        err_mm = np.rint(abs_dz * 1000.0).astype(np.int64)
+        self._hist_mm += np.bincount(err_mm, minlength=self._hist_mm.size)
+
+    def merge(self, other: _DepthErrorAccumulator) -> None:
+        self.n += other.n
+        self._sum_abs += other._sum_abs
+        self._sum_sq += other._sum_sq
+        self._sum_abs_rel += other._sum_abs_rel
+        self._hits += other._hits
+        self._hist_mm += other._hist_mm
+
+    def _median_m(self) -> float:
+        # Average the two middle order statistics (identical when n is odd), as np.median does
+        cdf = np.cumsum(self._hist_mm)
+        lo, hi = np.searchsorted(cdf, [(self.n - 1) // 2, self.n // 2], side="right")
+        return float(lo + hi) / 2000.0
+
+    def summary(self) -> dict[str, Any]:
+        if self.n == 0:
+            return {"n": 0}
+        # Divide before scaling, exactly like 100.0 * np.mean(mask), so ties round the same way
+        pct = [round(100.0 * (int(h) / self.n), 2) for h in self._hits]
+        return {
+            "n": self.n,
+            "mae_m": round(self._sum_abs / self.n, 4),
+            "med_err_m": round(self._median_m(), 4),
+            "rmse_m": round(math.sqrt(self._sum_sq / self.n), 4),
+            "abs_rel": round(self._sum_abs_rel / self.n, 4),
+            "delta_105_pct": pct[0],
+            "delta_110_pct": pct[1],
+            "delta_125_pct": pct[2],
+            "within_25cm_pct": pct[3],
+            "within_50cm_pct": pct[4],
+        }
+
+
+def _range_mask(zg: np.ndarray, bins: Sequence[tuple[float, float]], i: int) -> np.ndarray:
+    """Half-open ``[lo, hi)`` bin membership, except the final bin is closed so max_depth is included."""
+    lo, hi = bins[i]
+    return (zg >= lo) & (zg <= hi if i == len(bins) - 1 else zg < hi)
 
 
 def evaluate_depth_arrays(
@@ -129,6 +202,7 @@ def evaluate_depth_dirs(
 
     Enforces pooled valid-pixel coverage >= ``min_coverage_pct`` so abstaining submissions
     (e.g., predicting a single pixel and setting the rest to 0) cannot pass strict/submittable gates.
+    Metrics are accumulated frame by frame, so memory use does not grow with the number of frames.
     """
     if not math.isfinite(float(min_coverage_pct)) or not (0.0 <= float(min_coverage_pct) <= 100.0):
         raise ValueError(f"min_coverage_pct must be finite in [0, 100], got {min_coverage_pct!r}")
@@ -176,8 +250,8 @@ def evaluate_depth_dirs(
     if strict and extra:
         raise ValueError(f"Found {len(extra)} unexpected predicted depth PNGs (first 5: {extra[:5]}).")
 
-    zp_all: list[np.ndarray] = []
-    zg_all: list[np.ndarray] = []
+    bins = _build_range_bins(min_depth_m, max_depth_m)
+    range_accs = [_DepthErrorAccumulator() for _ in bins]
     total_gt_px = 0
     total_valid_px = 0
     evaluated = 0
@@ -197,20 +271,21 @@ def evaluate_depth_dirs(
         total_gt_px += n_gt
         total_valid_px += n_val
         if n_val > 0:
-            zp_all.append(p[both])
-            zg_all.append(g[both])
+            zp, zg = p[both], g[both]
+            for i, acc in enumerate(range_accs):
+                m = _range_mask(zg, bins, i)
+                acc.update(zp[m], zg[m])
         evaluated += 1
 
     pooled_cov = round(100.0 * total_valid_px / float(total_gt_px), 4) if total_gt_px > 0 else 0.0
-    bins = _build_range_bins(min_depth_m, max_depth_m)
-    if zp_all:
-        zp = np.concatenate(zp_all)
-        zg = np.concatenate(zg_all)
-        overall = _summarize_depth_vectors(zp, zg)
-        by_range = _compute_by_range(zp, zg, bins)
-    else:
-        overall = {"n": 0}
-        by_range = {}
+    # Bins partition [min_depth_m, max_depth_m], so together they cover every evaluated pixel once
+    overall_acc = _DepthErrorAccumulator()
+    for acc in range_accs:
+        overall_acc.merge(acc)
+    overall = overall_acc.summary()
+    by_range = {
+        f"{lo:g}-{hi:g}m": acc.summary() for (lo, hi), acc in zip(bins, range_accs) if acc.n > 0
+    }
 
     # Match canonical official Basler splits (either native depth-folder keys or label-folder keys;
     # when a 2-column `.lst` manifest is supplied, full canonical input-label pair integrity is required).
