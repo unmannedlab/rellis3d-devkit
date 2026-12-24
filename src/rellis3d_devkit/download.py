@@ -20,9 +20,11 @@ from rellis3d_devkit.registry import REGISTRY_DIR, get_package, get_sequence
 EXTRACT_COMPLETE_MARKER = ".rellis3d_extract_complete"
 DEFAULT_HTTP_TIMEOUT_S = 60.0
 MAX_ZIP_MEMBERS = 250_000
-MAX_ZIP_TOTAL_BYTES = 80 * 1024**3
+MAX_ZIP_TOTAL_BYTES = 120 * 1024**3
 MAX_ZIP_MEMBER_BYTES = 70 * 1024**3
-MAX_ZIP_RATIO = 120.0
+# Real sparse uint32 SemanticKITTI .label files (mostly void/grass) legitimately compress 200-450x;
+# pure zero-filled DEFLATE bombs hit ~1000x.
+MAX_ZIP_RATIO = 600.0
 
 
 def _sha256_file(path: Path) -> str:

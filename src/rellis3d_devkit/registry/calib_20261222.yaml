@@ -85,10 +85,12 @@ stereo:
 imu_time_offsets_ms:
   os1_to_vn300: 10.1
   os1_to_warthog: 24.6
-  seq00003_lag_vs_camera_header_ms:
-    os1_imu: 10.0
-    vectornav_imu: 20.0
-    warthog_imu: 35.0
+  per_sequence_lag_vs_camera_header_ms:
+    "00000": {os1_imu: -5.0, vectornav_imu: 5.0, warthog_imu: 20.0, os1_header_minus_cam_ms: 17.25}
+    "00001": {os1_imu: 20.0, vectornav_imu: 35.0, warthog_imu: 50.0, os1_header_minus_cam_ms: 41.81}
+    "00002": {os1_imu: 25.0, vectornav_imu: 35.0, warthog_imu: 50.0, os1_header_minus_cam_ms: 40.09}
+    "00003": {os1_imu: 15.0, vectornav_imu: 25.0, warthog_imu: 40.0, os1_header_minus_cam_ms: 34.24}
+    "00004": {os1_imu: 5.0, vectornav_imu: 15.0, warthog_imu: 30.0, os1_header_minus_cam_ms: 23.39}
   vn300_day_yaw_shift_deg:
     "2020-02-13": 3.22
     "2020-02-15": 0.0

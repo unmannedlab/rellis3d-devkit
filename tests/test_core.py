@@ -269,9 +269,9 @@ def test_deskew_os1_scan_exact_recovery_and_zero_returns() -> None:
 
     n_cols = 128
     rng = np.random.default_rng(42)
-    world_static = rng.uniform(-10.0, 10.0, size=(64, n_cols, 3))
+    world_static = rng.uniform(-10.0, 10.0, size=(n_cols, 64, 3))
     world_static[..., 0] += 15.0  # ensure non-zero returns
-    intensities = rng.uniform(0.0, 1.0, size=(64 * n_cols, 1))
+    intensities = rng.uniform(0.0, 1.0, size=(n_cols * 64, 1))
 
     for offset in (0.0, 0.75):
         scan_idx = 2
@@ -279,8 +279,8 @@ def test_deskew_os1_scan_exact_recovery_and_zero_returns() -> None:
         row_f = scan_idx + offset + (t_col - 0.05) / 0.10
         ts_q = np.interp(row_f, np.arange(n_poses, dtype=np.float64), ts)
         R_c, t_c = traj.interpolate(ts_q, strict_bounds=False)
-        # Synthesize skewed sensor-frame returns: p_sensor = R_c^T (p_world - t_c)
-        sensor_xyz = np.einsum("cji,rcj->rci", R_c, world_static - t_c[None, :, :]).reshape(-1, 3)
+        # Synthesize skewed sensor-frame returns in col_major (n_cols, 64, 3): p_sensor = R_c^T (p_world - t_c)
+        sensor_xyz = np.einsum("cji,crj->cri", R_c, world_static - t_c[:, None, :]).reshape(-1, 3)
         # Inject missing (0, 0, 0) returns
         zero_idx = np.array([0, 77, 1024])
         sensor_xyz[zero_idx] = 0.0
@@ -295,7 +295,7 @@ def test_deskew_os1_scan_exact_recovery_and_zero_returns() -> None:
             output_frame="world",
         )
         assert deskewed_world.dtype == np.float32
-        keep = np.ones(64 * n_cols, dtype=bool)
+        keep = np.ones(n_cols * 64, dtype=bool)
         keep[zero_idx] = False
         np.testing.assert_allclose(deskewed_world[keep, :3], world_static.reshape(-1, 3)[keep], atol=1e-4)
         np.testing.assert_array_equal(deskewed_world[zero_idx, :3], 0.0)
@@ -313,9 +313,25 @@ def test_deskew_os1_scan_exact_recovery_and_zero_returns() -> None:
         np.testing.assert_allclose(deskewed_local[keep, :3], expected_local[keep], atol=1e-4)
         np.testing.assert_array_equal(deskewed_local[zero_idx, :3], 0.0)
 
+        # Also test row_major (64, n_cols, 3) layout parity
+        cloud_rm = cloud.reshape(n_cols, 64, 4).transpose(1, 0, 2).reshape(-1, 4)
+        dw_rm = deskew_os1_scan(
+            cloud_rm,
+            traj,
+            scan_idx,
+            midpoint_row_offset=offset,
+            scan_duration_s=0.10,
+            output_frame="world",
+            layout="row_major",
+        )
+        dw_rm_back = dw_rm.reshape(64, n_cols, 4).transpose(1, 0, 2).reshape(-1, 4)
+        np.testing.assert_allclose(dw_rm_back, deskewed_world, atol=1e-5)
+
     with pytest.raises(ValueError, match="divisible by 64"):
         deskew_os1_scan(np.ones((100, 3), dtype=np.float32), traj, 1)
     with pytest.raises(ValueError, match="output_frame"):
         deskew_os1_scan(np.ones((64, 3), dtype=np.float32), traj, 1, output_frame="invalid")
+    with pytest.raises(ValueError, match="layout"):
+        deskew_os1_scan(np.ones((64, 3), dtype=np.float32), traj, 1, layout="bad")
     with pytest.raises(ValueError, match="scan_duration_s"):
         deskew_os1_scan(np.ones((64, 3), dtype=np.float32), traj, 1, scan_duration_s=0.0)

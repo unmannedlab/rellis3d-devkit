@@ -19,6 +19,7 @@ sequences:
     imu_day_group: "2020-02-13"
     known_issues:
       - "Official pylon_camera_node_label_id.zip contains a duplicate stem frame001493-1581624802_049 (.png and .jpg); 1,200 unique frames."
+      - "Startup scan 000000.label assigns nonzero labels (22,642 person, 29,772 bush) to 52,414 missing (0,0,0) returns; all scans >= 000001 have 0 conflicts."
       - "Dense close foreground brush causes higher pure-stereo MAE (1.60 m vs 1.03-1.24 m on other sequences)."
 
   - name: "00001"
@@ -53,6 +54,7 @@ sequences:
     imu_day_group: "2020-02-15"
     known_issues:
       - "Overcast sky / underexposed Nerian stereo on hill segments (compensated by Ouster-64 fusion)."
+      - "Startup scans 000000.label and 000001.label assign nonzero labels (grass/person) to 90,638 missing (0,0,0) returns; all scans >= 000002 have 0 conflicts."
 
   - name: "00003"
     recording_date: "2020-02-13"
@@ -69,9 +71,9 @@ sequences:
     duration_s: 179.8
     imu_day_group: "2020-02-13"
     known_issues:
-      - "Ouster cloud header matches column 0 (~100 ms scan), ~33 ms after paired Basler camera header (~84 ms to forward-facing points); published poses.txt aligns best with camera header (0 row) while scan-to-scan LiDAR alignment benefits from testing +0.75-row midpoint + deskewing (keep camera poses at nominal index)."
-      - "Rear sensor-relative cluster (x > 2.25 m, |y| < 1.2 m, |z| < 0.65 m in Ouster frame where +X is rear) is labeled void (<3 m) and person/void (3-3.5 m); preserve all returns in clearance scoring and report sensor-relative clusters separately."
-      - "Measured sequence 00003 IMU lags relative to camera header: Ouster +10 ms, VectorNav +20 ms, Warthog IMU +35 ms."
+      - "Startup scan 000000.label assigns person (17) to 59,439 missing (0,0,0) returns; all scans >= 000001 have 0 conflicts."
+      - "Ouster cloud header matches col 0 (~100 ms scan), +34.2 ms after paired Basler camera header (+84.4 ms to forward-facing points); published poses.txt aligns best with camera header (0 row) while scan-to-scan LiDAR alignment improves at +0.75-row midpoint + col_major deskewing (dataset-wide across 00000-00004)."
+      - "Rear sensor-relative safety-operator cluster (x > 2.25 m, |y| < 1.2 m, |z| < 0.65 m in Ouster frame where +X is rear) is labeled void (<3 m) and person (3-3.5 m) across all 5 sequences; preserve all returns in clearance scoring and report sensor-relative clusters separately."
 
   - name: "00004"
     recording_date: "2020-02-15"

@@ -186,11 +186,14 @@ def deskew_os1_scan(
     column_times_s: np.ndarray | None = None,
     output_frame: str = "world",
     preserve_zero_returns: bool = True,
+    layout: str = "col_major",
 ) -> np.ndarray:
     """Apply per-column SE(3) scan motion compensation (SLERP + linear translation) to an Ouster OS1-64 scan.
 
-    For ordered ``64x2048`` (131,072) or ``64x1024`` (65,536) clouds, looks up the sensor pose
-    for column ``c`` at fractional pose row:
+    RELLIS-3D SemanticKITTI ``.bin`` Ouster OS1-64 clouds store ``131,072`` points in
+    azimuth-major ``(n_cols, 64)`` order (``layout="col_major"``, where column ``0`` is at
+    ``+X`` rear and column ``1024`` is at ``-X`` forward). For each azimuth column ``c``,
+    looks up the sensor pose at fractional pose row:
         ``row(c) = scan_index + midpoint_row_offset + (t_c - 0.5 * scan_duration_s) / scan_duration_s``
     where ``t_c`` defaults to uniform azimuth sweep ``[0, scan_duration_s)`` across columns.
 
@@ -205,7 +208,7 @@ def deskew_os1_scan(
     midpoint_row_offset : float, default 0.0
         Fractional row shift applied to the scan midpoint relative to ``scan_index``
         (e.g., ``0.0`` baseline or ``+0.75`` to test the ~84 ms camera-to-forward-LiDAR lag
-        observed in sequence ``00003``).
+        observed across RELLIS-3D sequences).
     scan_duration_s : float, default 0.10
         Total sweep duration in seconds (~99.93 ms for Ouster OS1-64 at 10 Hz).
     column_times_s : optional (n_cols,) array
@@ -216,9 +219,14 @@ def deskew_os1_scan(
     preserve_zero_returns : bool, default True
         Keep missing Ouster returns encoded as ``(0, 0, 0)`` unchanged at ``(0, 0, 0)`` rather
         than transforming them into spurious near-origin points.
+    layout : {"col_major", "row_major"}, default "col_major"
+        Memory layout of the ordered ``64``-ring cloud: ``"col_major"`` for ``(n_cols, 64)``
+        (RELLIS-3D ``.bin`` default) or ``"row_major"`` for ``(64, n_cols)``.
     """
     if output_frame not in ("world", "scan_pose"):
         raise ValueError("output_frame must be 'world' or 'scan_pose'.")
+    if layout not in ("col_major", "row_major"):
+        raise ValueError("layout must be 'col_major' or 'row_major'.")
     if float(scan_duration_s) <= 0.0:
         raise ValueError(f"scan_duration_s must be positive, got {scan_duration_s}.")
     pts = np.asarray(points_os1, dtype=np.float64)
@@ -249,9 +257,14 @@ def deskew_os1_scan(
     ts_query = np.interp(row_f, row_grid, trajectory.timestamps)  # type: ignore[attr-defined]
     R_cols, t_cols = trajectory.interpolate(ts_query, strict_bounds=False)  # type: ignore[attr-defined]
 
-    xyz_grid = pts[:, :3].reshape(64, n_cols, 3)
-    # p_world[r, c] = R_cols[c] @ p_sensor[r, c] + t_cols[c]
-    xyz_world = np.einsum("cij,rcj->rci", R_cols, xyz_grid) + t_cols[None, :, :]
+    if layout == "col_major":
+        # (n_cols, 64, 3): p_world[c, r] = R_cols[c] @ p_sensor[c, r] + t_cols[c]
+        xyz_grid = pts[:, :3].reshape(n_cols, 64, 3)
+        xyz_world = np.einsum("cij,crj->cri", R_cols, xyz_grid) + t_cols[:, None, :]
+    else:
+        # (64, n_cols, 3): p_world[r, c] = R_cols[c] @ p_sensor[r, c] + t_cols[c]
+        xyz_grid = pts[:, :3].reshape(64, n_cols, 3)
+        xyz_world = np.einsum("cij,rcj->rci", R_cols, xyz_grid) + t_cols[None, :, :]
     xyz_flat = xyz_world.reshape(n_pts, 3)
 
     if output_frame == "scan_pose":
