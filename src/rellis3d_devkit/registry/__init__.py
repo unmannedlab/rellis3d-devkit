@@ -177,7 +177,7 @@ def load_benchmark_tracks() -> dict[str, Any]:
             "metric": "MAE, Median Err, RMSE, AbsRel, delta<1.05/1.10/1.25, <25cm/<50cm",
         },
         "odometry": {
-            "description": "LiDAR/Visual/Inertial odometry against RELLIS-3D poses.txt (2021-06-14).",
+            "description": "LiDAR/Visual/Inertial odometry against the RELLIS-3D scan poses (release 2026-12-24b).",
             "sequences": ["00000", "00001", "00002", "00003", "00004"],
             "metric": "ATE RMSE (3D & 2D), RPE translation/rotation",
         },

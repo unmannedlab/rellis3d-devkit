@@ -76,3 +76,24 @@ def test_kitti_calib_matches_the_exported_data(
     tr = next(line for line in (out / "calib.txt").read_text().splitlines() if line.startswith("Tr:"))
     written = np.array([float(v) for v in tr.split()[1:]]).reshape(3, 4)
     np.testing.assert_allclose(written, cal.get_transform("pylon_camera", "os1_lidar")[:3], atol=1e-9)
+
+
+def test_registry_points_at_the_2026_12_24b_bundle_and_poses() -> None:
+    from rellis3d_devkit.download import TASK_PRESETS
+    from rellis3d_devkit.registry import get_package, load_benchmark_tracks
+
+    current = {
+        "calib_bundle": "Rellis_3D_multi_sensor_calibration_20261224b.zip",
+        "lidar_poses": "Rellis_3D_lidar_poses_20261224b.zip",
+        # The versions they replace stay downloadable: the depth maps pair with 2026-12-22,
+        # older results with the 2021 poses.
+        "calib_bundle_20261222": "Rellis_3D_multi_sensor_calibration_20261222.zip",
+        "lidar_poses_20210614": "Rellis_3D_lidar_poses_20210614.zip",
+    }
+    for key, filename in current.items():
+        pkg = get_package(key)
+        assert pkg.filename == filename and pkg.url.endswith("/calibration/" + filename)
+    # Both pose packages unpack to the same poses.txt, so no preset may fetch the superseded one.
+    superseded = ("_20210614", "_20261222")
+    assert not any(k.endswith(superseded) for keys in TASK_PRESETS.values() for k in keys)
+    assert "2026-12-24b" in load_benchmark_tracks()["odometry"]["description"]

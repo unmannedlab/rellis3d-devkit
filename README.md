@@ -32,12 +32,12 @@ rellis3d-devkit info 00000
 # 2. Download task presets (examples, RGB/RGB-D seg, Ouster/Velodyne 3D seg, Stereo Depth)
 rellis3d-devkit download --task example --out ~/rellis3d_dataset
 rellis3d-devkit download --task rgbd-seg --out ~/rellis3d_dataset
-rellis3d-devkit download --task lidar-seg --out ~/rellis3d_dataset   # also provides poses.txt
+rellis3d-devkit download --task lidar-seg --out ~/rellis3d_dataset   # also provides the 2026-12-24b scan poses
 rellis3d-devkit download --task stereo-depth --out ~/rellis3d_dataset
 rellis3d-devkit download --bag-seq 00000 --bag-kind merged --out ~/rellis3d_dataset
 
 # 3. Export TUM trajectories, KITTI layout, dense RGB-D/semantic PLY clouds, or MCAP
-#    tum-traj needs poses.txt (lidar-seg) and real timestamps: the full RGB images (rgbd-seg) or a times.txt
+#    tum-traj needs poses.txt and times.txt; both come with lidar-seg, vel-seg and odometry (poses 2026-12-24b)
 rellis3d-devkit export tum-traj 00000 -o 00000_gt.txt
 rellis3d-devkit export kitti 00000 -o ./kitti_00000 --images --no-depth   # with --depth: 2026-12-22 calibration
 rellis3d-devkit export rgbd-ply 00000 364 --color semantic -o frame364_sem.ply
@@ -51,7 +51,7 @@ DATA=~/rellis3d_dataset
 rellis3d-devkit eval seg-2d --pred-dir ./preds_2d --gt-dir $DATA/Rellis-3D --split-manifest $DATA/test.lst -o seg2d_report.json
 rellis3d-devkit eval seg-3d --pred-dir ./preds_3d --gt-dir $DATA/Rellis-3D --points-dir $DATA/Rellis-3D --split-manifest $DATA/pt_test.lst -o seg3d_report.json
 rellis3d-devkit eval depth --pred-dir ./preds_depth --gt-dir $DATA/Rellis-3D --split-manifest $DATA/test.lst -o depth_report.json
-#    Odometry: use the timestamped TUM ground truth exported in step 3 (poses.txt has no timestamps)
+#    Odometry: use the timestamped TUM ground truth exported in step 3
 rellis3d-devkit eval odom --pred est_tum.txt --gt 00000_gt.txt --align se3 -o odom_report.json
 rellis3d-devkit eval validate seg2d_report.json
 

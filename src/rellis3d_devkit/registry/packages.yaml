@@ -98,10 +98,18 @@ packages:
   - key: "lidar_poses"
     modality: "odom"
     task: "odometry"
+    filename: "Rellis_3D_lidar_poses_20261224b.zip"
+    url: "https://huggingface.co/buckets/maskjp/RELLIS3D/resolve/calibration/Rellis_3D_lidar_poses_20261224b.zip"
+    size_bytes: 2563677
+    description: "Ouster scan poses, release 2026-12-24b: poses.txt (scan start, replaces the 2021 file row for row), poses_mid.txt, poses_image.txt and matching times*.txt."
+
+  - key: "lidar_poses_20210614"
+    modality: "odom"
+    task: "odometry"
     filename: "Rellis_3D_lidar_poses_20210614.zip"
     url: "https://huggingface.co/buckets/maskjp/RELLIS3D/resolve/calibration/Rellis_3D_lidar_poses_20210614.zip"
     size_bytes: 609344
-    description: "Ouster LiDAR scan poses (poses.txt, fixed 2021-06-14 release)."
+    description: "Superseded Ouster scan poses of 2021-06-14 (poses.txt only). Unpacking it overwrites the poses.txt of the current release."
 
   - key: "lidar_split"
     modality: "lidar"
@@ -114,10 +122,18 @@ packages:
   - key: "calib_bundle"
     modality: "calibration"
     task: "calibration"
+    filename: "Rellis_3D_multi_sensor_calibration_20261224b.zip"
+    url: "https://huggingface.co/buckets/maskjp/RELLIS3D/resolve/calibration/Rellis_3D_multi_sensor_calibration_20261224b.zip"
+    size_bytes: 10199
+    description: "Multi-sensor calibration 2026-12-24b (cameras, LiDARs, stereo, IMUs, GPS point, clocks, URDF); its calib_20261224b.yaml is the devkit default."
+
+  - key: "calib_bundle_20261222"
+    modality: "calibration"
+    task: "calibration"
     filename: "Rellis_3D_multi_sensor_calibration_20261222.zip"
     url: "https://huggingface.co/buckets/maskjp/RELLIS3D/resolve/calibration/Rellis_3D_multi_sensor_calibration_20261222.zip"
     size_bytes: 9185
-    description: "Confirmed 2026-12-22 complete multi-sensor calibration bundle (cameras, LiDARs, stereo, IMU, GPS, URDF)."
+    description: "Multi-sensor calibration bundle of 2026-12-22. The released depth maps were rendered with it."
 
   - key: "depth_basler_rgbd"
     modality: "depth"
