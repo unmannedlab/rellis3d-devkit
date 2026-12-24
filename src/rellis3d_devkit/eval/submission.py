@@ -43,7 +43,12 @@ REQUIRED_REPORT_FIELDS = {
 
 
 def _is_number(val: Any) -> bool:
-    return isinstance(val, (int, float)) and not isinstance(val, bool) and math.isfinite(float(val))
+    if not isinstance(val, (int, float)) or isinstance(val, bool):
+        return False
+    try:
+        return math.isfinite(float(val))
+    except OverflowError:
+        return False
 
 
 def _is_int(val: Any) -> bool:
@@ -178,7 +183,7 @@ def validate_report(
             p.read_text(encoding="utf-8"),
             parse_constant=lambda c: (_ for _ in ()).throw(ValueError(f"Non-standard JSON constant: {c}")),
         )
-    except (OSError, UnicodeDecodeError, ValueError, json.JSONDecodeError) as exc:
+    except (OSError, UnicodeDecodeError, ValueError, RecursionError, json.JSONDecodeError) as exc:
         return False, [f"Failed to parse strict JSON: {exc}"]
 
     if not isinstance(data, dict):
@@ -316,22 +321,23 @@ def validate_report(
             req_cov = max(MIN_OFFICIAL_DEPTH_COVERAGE_PCT, float(raw_req_cov))
 
         if require_submittable:
-            # Canonical depth evaluation range (1.5 m - 40.0 m)
+            # Exact canonical depth evaluation range (1.5 m - 40.0 m; no endpoint tolerance!)
             min_d = results.get("min_depth_m")
             max_d = results.get("max_depth_m")
             if (
                 not _is_number(min_d)
                 or not _is_number(max_d)
-                or abs(float(min_d) - OFFICIAL_DEPTH_MIN_M) > 1e-6
-                or abs(float(max_d) - OFFICIAL_DEPTH_MAX_M) > 1e-6
+                or float(min_d) != OFFICIAL_DEPTH_MIN_M
+                or float(max_d) != OFFICIAL_DEPTH_MAX_M
             ):
                 errors.append(
-                    f"Official depth submission requires canonical range "
+                    f"Official depth submission requires exact canonical range "
                     f"[{OFFICIAL_DEPTH_MIN_M}, {OFFICIAL_DEPTH_MAX_M}] m, got [{min_d!r}, {max_d!r}]."
                 )
-            # Reconcile exact unrounded pixel counts, coverage_ok, metrics.n, and 95% floor
+            # Reconcile exact unrounded pixel counts, physical frame-pixel bounds, coverage_ok, metrics.n, and 95% floor
             tot_gt = results.get("total_gt_pixels")
             tot_val = results.get("total_valid_pixels")
+            n_eval = results.get("num_evaluated_frames")
             if results.get("coverage_ok") is not True:
                 errors.append("Official depth submission requires coverage_ok=True.")
             if not _is_int(tot_gt) or tot_gt <= 0:
@@ -339,19 +345,34 @@ def validate_report(
             if not _is_int(tot_val) or tot_val <= 0:
                 errors.append(f"total_valid_pixels must be integer > 0, got {tot_val!r}")
             if _is_int(tot_gt) and tot_gt > 0 and _is_int(tot_val) and tot_val > 0:
+                max_possible_px = (n_eval * (1920 * 1200)) if (_is_int(n_eval) and n_eval > 0) else None
+                if _is_int(n_eval) and n_eval > 0 and tot_gt < n_eval:
+                    errors.append(
+                        f"total_gt_pixels ({tot_gt}) < num_evaluated_frames ({n_eval}); impossible for evaluated frames."
+                    )
+                if max_possible_px is not None and tot_gt > max_possible_px:
+                    errors.append(
+                        f"total_gt_pixels ({tot_gt}) exceeds maximum Basler frame pixel bound ({max_possible_px})."
+                    )
                 if tot_val > tot_gt:
                     errors.append(f"total_valid_pixels ({tot_val}) exceeds total_gt_pixels ({tot_gt}).")
                 if isinstance(m, dict) and _is_int(m.get("n")) and m["n"] != tot_val:
                     errors.append(f"metrics.n ({m['n']}) != total_valid_pixels ({tot_val}).")
-                exact_cov = 100.0 * float(tot_val) / float(tot_gt)
-                if _is_number(cov) and abs(float(cov) - exact_cov) > 1e-3:
-                    errors.append(
-                        f"coverage_pct ({cov}) inconsistent with pixel counts ({tot_val}/{tot_gt} = {exact_cov:.4f}%)."
-                    )
-                if tot_val * 100 < 95 * tot_gt or (100.0 * float(tot_val) < req_cov * float(tot_gt)):
-                    errors.append(
-                        f"Exact pixel coverage {exact_cov:.6f}% ({tot_val}/{tot_gt}) < required {req_cov}%."
-                    )
+                # Only convert to float once bounded below Basler max pixel ceiling (safe from OverflowError)
+                if max_possible_px is None or tot_gt <= max_possible_px:
+                    try:
+                        exact_cov = 100.0 * float(tot_val) / float(tot_gt)
+                    except OverflowError:
+                        errors.append("Depth pixel counts overflow float64.")
+                    else:
+                        if _is_number(cov) and abs(float(cov) - exact_cov) > 1e-4:
+                            errors.append(
+                                f"coverage_pct ({cov}) inconsistent with pixel counts ({tot_val}/{tot_gt} = {exact_cov:.4f}%)."
+                            )
+                        if tot_val * 100 < 95 * tot_gt or (100.0 * float(tot_val) < req_cov * float(tot_gt)):
+                            errors.append(
+                                f"Exact pixel coverage {exact_cov:.6f}% ({tot_val}/{tot_gt}) < required {req_cov}%."
+                            )
             elif _is_number(cov) and float(cov) < req_cov:
                 errors.append(f"coverage_pct {cov} < required {req_cov}.")
 

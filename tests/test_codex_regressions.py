@@ -666,13 +666,15 @@ def test_round3_submission_certification_and_audit_integrity(
     ok2, errs2 = validate_report(rep2_ok, require_submittable=True)
     assert ok2 and not errs2
 
-    # M2 + H1 + Claude Medium (Depth): official `.lst` manifest auto-translates to native `pylon_camera_node_depth/`,
-    # enforces canonical 1.5-40 m range, and enforces UNROUNDED 95% coverage!
+    # M2 + H1 + Claude Medium (Depth): official `.lst` manifest auto-translates to native `pylon_camera_node_depth/`
+    # EVEN in mixed RGB-D trees that also contain `/pylon_camera_node_label_id/` semantic PNGs!
     gtd = tmp_path / "gtd_nat"
     prd = tmp_path / "prd_nat"
     for fid in ("f0", "f1"):
         (gtd / "00000" / "pylon_camera_node_depth").mkdir(parents=True, exist_ok=True)
+        (gtd / "00000" / "pylon_camera_node_label_id").mkdir(parents=True, exist_ok=True)
         (prd / "00000" / "pylon_camera_node_depth").mkdir(parents=True, exist_ok=True)
+        Image.fromarray(np.full((4, 4), 3, dtype=np.uint8)).save(gtd / "00000" / "pylon_camera_node_label_id" / f"{fid}.png")
         save_depth_png16(gtd / "00000" / "pylon_camera_node_depth" / f"{fid}.png", np.full((100, 100), 10.0, dtype=np.float32))
         save_depth_png16(prd / "00000" / "pylon_camera_node_depth" / f"{fid}.png", np.full((100, 100), 10.1, dtype=np.float32))
     res_d_ok = evaluate_depth_dirs(prd, gtd, split_manifest=m_img, strict=True)
@@ -681,9 +683,25 @@ def test_round3_submission_certification_and_audit_integrity(
     ok_dok, errs_dok = validate_report(rep_d_ok, require_submittable=True)
     assert ok_dok and not errs_dok
 
-    # Non-canonical range (max_depth_m=5.0) cannot be submittable!
-    res_d_rng = evaluate_depth_dirs(prd, gtd, split_manifest=m_img, max_depth_m=5.0, strict=True)
-    assert res_d_rng["submittable"] is False
+    # Corrupted 2-column image manifest (swapped pairs) fails certification in BOTH 2D and depth evaluators
+    m_img_swap = tmp_path / "mini_img_swap.lst"
+    m_img_swap.write_text(
+        "00000/pylon_camera_node/f1.jpg 00000/pylon_camera_node_label_id/f0.png\n"
+        "00000/pylon_camera_node/f0.jpg 00000/pylon_camera_node_label_id/f1.png\n",
+        encoding="utf-8",
+    )
+    assert evaluate_segmentation_dirs(pr2, gt2, split_manifest=m_img_swap, raw_gt_ids=True, raw_pred_ids=False, strict=True)["submittable"] is False
+    assert evaluate_depth_dirs(prd, gtd, split_manifest=m_img_swap, strict=True)["submittable"] is False
+
+    # Non-canonical range (both 20.0 m with valid 10 m GT pixels AND 39.9999995 m endpoint bypass) cannot be submittable!
+    res_d_rng = evaluate_depth_dirs(prd, gtd, split_manifest=m_img, max_depth_m=20.0, strict=True)
+    assert res_d_rng["metrics"]["n"] == 20_000 and res_d_rng["submittable"] is False
+    res_d_eps = evaluate_depth_dirs(prd, gtd, split_manifest=m_img, max_depth_m=39.9999995, strict=True)
+    assert res_d_eps["submittable"] is False
+    with pytest.raises(ValueError, match="min_coverage_pct"):
+        evaluate_depth_dirs(prd, gtd, split_manifest=m_img, min_coverage_pct=-1.0, strict=True)
+    with pytest.raises(ValueError, match="min_coverage_pct"):
+        evaluate_depth_dirs(prd, gtd, split_manifest=m_img, min_coverage_pct=float("nan"), strict=True)
 
     # Unrounded coverage 94.995% (18999 / 20000) rounds to 94.9950%, or 94.99995% rounds to 95.0% ->
     # test exact 18999/20000 and 1,899,999/2,000,000 (94.99995% rounds to 95.0000%!) -> MUST be submittable=False!
@@ -734,15 +752,15 @@ def test_round3_submission_certification_and_audit_integrity(
     ok_fc, errs_fc = validate_report(write_report(forged_2d_cnt, tmp_path / "forged2d_cnt.json"), require_submittable=True)
     assert not ok_fc and any("canonical test.lst count 1672" in e for e in errs_fc)
 
-    # M1: Omitted / non-boolean legacy_submittable rejected on official 3D report
-    for bad_leg in (None, 1, "false", True):
+    # M1: Omitted / explicit JSON null / non-boolean legacy_submittable rejected on official 3D report
+    for leg_kw in ({}, {"legacy_submittable": None}, {"legacy_submittable": 1}, {"legacy_submittable": "false"}, {"legacy_submittable": True}):
         forged_3d = build_benchmark_report(
             "semantic_segmentation_3d",
             {
                 "task": "semantic_segmentation_3d",
                 "strict": True,
                 "submittable": True,
-                **({"legacy_submittable": bad_leg} if bad_leg is not None else {}),
+                **leg_kw,
                 "evaluation_protocol": "xyz_zero_return_filtered",
                 "zero_return_filtered": True,
                 "ghost_scans_unfiltered": [],
@@ -762,7 +780,8 @@ def test_round3_submission_certification_and_audit_integrity(
         ok_l, errs_l = validate_report(write_report(forged_3d, tmp_path / "f3d_leg.json"), require_submittable=True)
         assert not ok_l and any("explicit legacy_submittable=False" in e for e in errs_l)
 
-    # H1 + L1: Depth validator reconciles pixel counts, rejects non-canonical range, and never crashes on bad types
+    # H1 + M2 + L1: Depth validator reconciles pixel counts, frame-pixel bounds, exact endpoints, metrics.n,
+    # 1e-4 coverage precision, unrounded 95% floor, and 10**400 integers without crashing!
     forged_depth_counts = build_benchmark_report(
         "depth_estimation",
         {
@@ -780,12 +799,12 @@ def test_round3_submission_certification_and_audit_integrity(
             "missing_predictions": 0,
             "extra_predictions": 0,
             "min_depth_m": 1.5,
-            "max_depth_m": 1.6,
-            "min_coverage_pct_required": None,
+            "max_depth_m": 39.9999995,
+            "min_coverage_pct_required": "bad",
             "coverage_pct": 100.0,
-            "total_gt_pixels": 2_000_000,
-            "total_valid_pixels": 500,
-            "metrics": {"n": 500, "mae_m": 0.1, "rmse_m": 0.2},
+            "total_gt_pixels": 1,
+            "total_valid_pixels": 1,
+            "metrics": {"n": 2, "mae_m": 0.1, "rmse_m": 0.2},
         },
         method_name="forged_depth_counts",
     )
@@ -793,9 +812,82 @@ def test_round3_submission_certification_and_audit_integrity(
         write_report(forged_depth_counts, tmp_path / "forged_depth_counts.json"), require_submittable=True
     )
     assert not ok_fdc
-    assert any("canonical range" in e for e in errs_fdc)
+    assert any("exact canonical range" in e for e in errs_fdc)
     assert any("min_coverage_pct_required" in e for e in errs_fdc)
-    assert any("inconsistent with pixel counts" in e for e in errs_fdc)
+    assert any("coverage_ok=True" in e for e in errs_fdc)
+    assert any("total_gt_pixels (1) < num_evaluated_frames (1672)" in e for e in errs_fdc)
+    assert any("metrics.n (2) != total_valid_pixels (1)" in e for e in errs_fdc)
+
+    # Validator rejects sub-95% exact counts rounding to 95.0%, 94.9991% rounding drift, and 10**400 ints safely!
+    forged_rnd_val = build_benchmark_report(
+        "depth_estimation",
+        {
+            "task": "depth_estimation",
+            "strict": True,
+            "submittable": True,
+            "official_split_verified": True,
+            "canonical_split_match": True,
+            "caller_split_complete": True,
+            "coverage_ok": True,
+            "canonical_split_name": "test.lst",
+            "split_keyset_sha256": CANONICAL_DEPTH_SPLITS["test.lst"][1],
+            "num_gt_frames": 1672,
+            "num_evaluated_frames": 1672,
+            "missing_predictions": 0,
+            "extra_predictions": 0,
+            "min_depth_m": 1.5,
+            "max_depth_m": 40.0,
+            "min_coverage_pct_required": 95.0,
+            "coverage_pct": 95.0,
+            "total_gt_pixels": 2_162_000,
+            "total_valid_pixels": 2_053_899,
+            "metrics": {"n": 2_053_899, "mae_m": 0.1, "rmse_m": 0.2},
+        },
+        method_name="forged_rnd",
+    )
+    ok_frv, errs_frv = validate_report(write_report(forged_rnd_val, tmp_path / "forged_rnd.json"), require_submittable=True)
+    assert not ok_frv and any("Exact pixel coverage" in e for e in errs_frv)
+
+    huge_p = tmp_path / "huge_int.json"
+    huge_p.write_text(
+        json.dumps(
+            {
+                "schema_version": "1.0",
+                "dataset": "RELLIS-3D",
+                "devkit_version": "0.1.0",
+                "task": "depth_estimation",
+                "method_name": "huge",
+                "timestamp_utc": "2026-12-24T00:00:00+00:00",
+                "submittable": True,
+                "provenance": {},
+                "results": {
+                    "task": "depth_estimation",
+                    "strict": True,
+                    "submittable": True,
+                    "official_split_verified": True,
+                    "canonical_split_match": True,
+                    "caller_split_complete": True,
+                    "coverage_ok": True,
+                    "canonical_split_name": "test.lst",
+                    "split_keyset_sha256": CANONICAL_DEPTH_SPLITS["test.lst"][1],
+                    "num_gt_frames": 1672,
+                    "num_evaluated_frames": 1672,
+                    "missing_predictions": 0,
+                    "extra_predictions": 0,
+                    "min_depth_m": 1.5,
+                    "max_depth_m": 40.0,
+                    "min_coverage_pct_required": 10**400,
+                    "coverage_pct": 94.9991,
+                    "total_gt_pixels": 10**400,
+                    "total_valid_pixels": 10**400,
+                    "metrics": {"n": 10**400, "mae_m": 0.1, "rmse_m": 0.2},
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    ok_hg, errs_hg = validate_report(huge_p, require_submittable=True)
+    assert not ok_hg and any("exceeds maximum Basler frame pixel bound" in e for e in errs_hg)
 
     # Malformed list task returns (False, errors) instead of crashing with TypeError
     bad_task_p = tmp_path / "bad_task.json"

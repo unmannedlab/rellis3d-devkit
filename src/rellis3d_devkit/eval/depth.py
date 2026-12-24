@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from collections.abc import Iterable, Sequence
 from pathlib import Path
 from typing import Any
@@ -129,6 +130,8 @@ def evaluate_depth_dirs(
     Enforces pooled valid-pixel coverage >= ``min_coverage_pct`` so abstaining submissions
     (e.g., predicting a single pixel and setting the rest to 0) cannot pass strict/submittable gates.
     """
+    if not math.isfinite(float(min_coverage_pct)) or not (0.0 <= float(min_coverage_pct) <= 100.0):
+        raise ValueError(f"min_coverage_pct must be finite in [0, 100], got {min_coverage_pct!r}")
     gt_map = _collect_depth_rel(Path(gt_dir))
     pred_map = _collect_depth_rel(Path(pred_dir))
     if not gt_map:
@@ -138,17 +141,18 @@ def evaluate_depth_dirs(
     if split_manifest is not None:
         raw_manifest_keys = load_manifest_keys(split_manifest)
         # Official Basler `.lst` manifests store `/pylon_camera_node_label_id/` keys while native
-        # RELLIS-3D depth directories use `/pylon_camera_node_depth/`. Translate automatically when
-        # `gt_dir` uses native depth paths so `--split-manifest test.lst` works out of the box.
-        if (
-            any("/pylon_camera_node_label_id/" in k for k in raw_manifest_keys)
-            and any("/pylon_camera_node_depth/" in k for k in gt_map)
-            and not any("/pylon_camera_node_label_id/" in k for k in gt_map)
-        ):
-            official_keys = {
+        # RELLIS-3D depth directories use `/pylon_camera_node_depth/`. Prefer the translated native
+        # depth key set whenever native depth files exist in `gt_map` (even in mixed RGB-D trees
+        # that also contain semantic PNGs under `/pylon_camera_node_label_id/`).
+        if any("/pylon_camera_node_label_id/" in k for k in raw_manifest_keys):
+            depth_translated = {
                 k.replace("/pylon_camera_node_label_id/", "/pylon_camera_node_depth/")
                 for k in raw_manifest_keys
             }
+            if depth_translated & set(gt_map.keys()):
+                official_keys = depth_translated
+            else:
+                official_keys = raw_manifest_keys
         else:
             official_keys = raw_manifest_keys
     elif expected_keys is not None:
@@ -251,8 +255,7 @@ def evaluate_depth_dirs(
         and (100.0 * float(total_valid_px) >= effective_min_cov * float(total_gt_px))
     )
     official_range_ok = bool(
-        abs(float(min_depth_m) - OFFICIAL_DEPTH_MIN_M) < 1e-6
-        and abs(float(max_depth_m) - OFFICIAL_DEPTH_MAX_M) < 1e-6
+        float(min_depth_m) == OFFICIAL_DEPTH_MIN_M and float(max_depth_m) == OFFICIAL_DEPTH_MAX_M
     )
     submittable = bool(
         strict and official_verified and official_coverage_ok and official_range_ok and overall.get("n", 0) > 0
