@@ -107,6 +107,7 @@ class RellisSequence:
         self.meta: SequenceMeta = get_sequence(sequence)
         self.paths = DataPaths.resolve(root)
         self.calib = Calibration.for_sequence(self.meta.name)
+        self.released_depth_calib = Calibration.for_released_depth(self.meta.name)
         self.ontology = Ontology.load()
 
         self.seq_dir: Path | None = (

@@ -3,8 +3,9 @@
 Use `rellis3d_devkit` / `rellis3d-devkit` instead of writing ad-hoc SemanticKITTI, ROS 1 bag, calibration, or 16-bit depth parsers.
 
 ## Non-Negotiable Dataset Invariants
-1. **Use the confirmed `2026-12-22` calibration bundle**: Always resolve extrinsics and intrinsics via `Calibration.load()` (bundled from the verified `2026-12-22` multi-sensor recovery).
-   - **Never invert `vel2os1.yaml`**: `vel2os1.yaml` already stores `T_os1_vel` (`t_z = -0.223 m` in confirmed bundle / `-0.092 m` in legacy file). Older code in `utils/lidar2img.ipynb` mistakenly inverted it.
+1. **Use the bundled `2026-12-24` calibration**: Always resolve extrinsics and intrinsics via `Calibration.load()`. It was estimated from the driving bags of all five sequences with motion compensation. The Basler lens and extrinsics belong together: never mix them with values from another file.
+   - **Released depth maps need `2026-12-22`**: they were rendered with `calib_20261222.yaml`. Back-project them with `Calibration.for_released_depth(seq)`; the default calibration shifts the points by ~15 cm (`export rgbd-ply` and the viewer handle this; `export kitti` uses `2026-12-22` for the whole export when depth is included).
+   - **Never invert `vel2os1.yaml`**: `vel2os1.yaml` already stores `T_os1_vel` (`t_z = -0.209 m` in `2026-12-24`, `-0.223 m` in `2026-12-22`, `-0.092 m` in legacy file). Older code in `utils/lidar2img.ipynb` mistakenly inverted it.
    - **Basler distortion**: `camera_info.txt` omits distortion; always use full `pylon_camera_info.yaml` (`plumb_bob` 5-param distortion) bundled in `Calibration.load().basler`.
    - **VN-300 IMU mounting is the same on both days**: earlier versions applied a ~3.2° yaw shift to the `2020-02-13` sequences (`00000`, `00001`, `00003`). Per-sequence gyro alignment shows no such shift (agreement within 0.15°), so it is no longer applied; `vn300_day_yaw_shift_deg` remains in `calib_20261222.yaml` only because that file's SHA-256 is pinned.
 2. **Hardware timestamp synchronization (`header.stamp` vs bag write time)**:

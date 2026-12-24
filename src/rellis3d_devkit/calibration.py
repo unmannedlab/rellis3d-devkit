@@ -1,4 +1,4 @@
-"""Confirmed 2026-12-22 RELLIS-3D multi-sensor calibration, projections, and depth warping."""
+"""RELLIS-3D multi-sensor calibration (2026-12-24 by default), projections, and depth warping."""
 
 from __future__ import annotations
 
@@ -112,6 +112,11 @@ class StereoCalibration:
         return out
 
 
+DEFAULT_CALIBRATION_FILE = "calib_20261224.yaml"
+# The 2026-12-22 depth release was rendered with this file, so it must also be read with it.
+RELEASED_DEPTH_CALIBRATION_FILE = "calib_20261222.yaml"
+
+
 class Calibration:
     """Multi-sensor SE(3) calibration graph and camera/stereo models for RELLIS-3D."""
 
@@ -216,7 +221,7 @@ class Calibration:
     @classmethod
     @lru_cache(maxsize=8)
     def load(cls, path: str | Path | None = None, *, sequence: str | None = None) -> Calibration:
-        p = Path(path) if path is not None else (REGISTRY_DIR / "calib_20261222.yaml")
+        p = Path(path) if path is not None else (REGISTRY_DIR / DEFAULT_CALIBRATION_FILE)
         data = yaml.safe_load(p.read_text(encoding="utf-8"))
         return cls(data, sequence=sequence)
 
@@ -224,6 +229,16 @@ class Calibration:
     def for_sequence(cls, sequence: str) -> Calibration:
         meta = get_sequence(sequence)
         return cls.load(sequence=meta.name)
+
+    @classmethod
+    def for_released_depth(cls, sequence: str | None = None) -> Calibration:
+        """Calibration the released 2026-12-22 depth maps were rendered with.
+
+        Use it to turn ``pylon_camera_node_depth`` or ``depth_fused_os1_stereo`` into 3D points; the
+        default calibration would shift those points by about 15 cm.
+        """
+        name = get_sequence(sequence).name if sequence is not None else None
+        return cls.load(REGISTRY_DIR / RELEASED_DEPTH_CALIBRATION_FILE, sequence=name)
 
     @property
     def frames(self) -> list[str]:
@@ -300,6 +315,7 @@ class Calibration:
 
         Inverts the 5-parameter Basler ``plumb_bob`` distortion model by default so
         forward-backward projection round-trips to sub-millipixel accuracy even at corners.
+        For the released depth maps, call this on :meth:`for_released_depth`.
         Returns ``(pts_xyz (N, 3), u (N,), v (N,))``.
         """
         if int(stride) < 1:

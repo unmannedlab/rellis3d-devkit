@@ -10,20 +10,21 @@ from typing import Any
 import numpy as np
 from PIL import Image
 
+from rellis3d_devkit.calibration import Calibration
 from rellis3d_devkit.geometry import invert_se3
 from rellis3d_devkit.io.depth import save_depth_png16
 from rellis3d_devkit.io.sequence import RellisSequence
 
 
-def _undistort_basler_maps(seq: RellisSequence) -> tuple[np.ndarray, np.ndarray, np.ndarray] | None:
+def _undistort_basler_maps(calib: Calibration) -> tuple[np.ndarray, np.ndarray, np.ndarray] | None:
     """Build OpenCV undistortion maps for Basler RGB/depth if `cv2` is available."""
     try:
         import cv2
     except ImportError:
         return None
-    w, h = seq.calib.basler.width, seq.calib.basler.height
-    K = seq.calib.basler.K.copy()
-    dist = seq.calib.basler.dist.copy()
+    w, h = calib.basler.width, calib.basler.height
+    K = calib.basler.K.copy()
+    dist = calib.basler.dist.copy()
     new_K, _ = cv2.getOptimalNewCameraMatrix(K, dist, (w, h), alpha=0.0, newImgSize=(w, h))
     m1, m2 = cv2.initUndistortRectifyMap(K, dist, np.eye(3), new_K, (w, h), cv2.CV_32FC1)
     return new_K, m1, m2
@@ -54,6 +55,9 @@ def export_kitti_sequence(
     Follows KITTI Odometry pose convention: ``poses.txt`` stores camera-0 poses rebased to
     frame 0 (``inv(T_world_cam0) @ T_world_os1 @ T_os1_cam``). Stages outputs atomically and
     refuses non-empty targets unless ``overwrite=True``.
+
+    When Basler depth is exported, everything uses the calibration the depth was rendered with
+    (2026-12-22). Pass ``include_depth=False`` to export with the current default calibration.
     """
     if int(stride) < 1:
         raise ValueError(f"stride must be >= 1, got {stride}")
@@ -67,12 +71,15 @@ def export_kitti_sequence(
         )
     out.parent.mkdir(parents=True, exist_ok=True)
 
-    maps = _undistort_basler_maps(seq) if undistort_images else None
-    K_export = maps[0] if maps is not None else seq.calib.basler.K
+    # One calib.txt describes images and depth, so exported depth decides which calibration is used.
+    exports_depth = include_depth and "depth_basler" in seq.available_modalities()
+    calib = seq.released_depth_calib if exports_depth else seq.calib
+    maps = _undistort_basler_maps(calib) if undistort_images else None
+    K_export = maps[0] if maps is not None else calib.basler.K
     rectified_applied = maps is not None
 
-    T_cam_os1 = seq.calib.get_transform("pylon_camera", "os1_lidar")
-    T_os1_cam = seq.calib.get_transform("os1_lidar", "pylon_camera")
+    T_cam_os1 = calib.get_transform("pylon_camera", "os1_lidar")
+    T_os1_cam = calib.get_transform("os1_lidar", "pylon_camera")
 
     with tempfile.TemporaryDirectory(dir=out.parent, prefix=f".{out.name}_stage_") as stage:
         stage_dir = Path(stage) / out.name
@@ -102,14 +109,14 @@ def export_kitti_sequence(
                 fr.os1_points.astype("<f4").tofile(stage_dir / "velodyne" / f"{fid}.bin")
             if include_images and fr.rgb_image is not None:
                 rgb_out = fr.rgb_image
-                if maps is not None and rgb_out.shape[:2] == (seq.calib.basler.height, seq.calib.basler.width):
+                if maps is not None and rgb_out.shape[:2] == (calib.basler.height, calib.basler.width):
                     import cv2
 
                     rgb_out = cv2.remap(rgb_out, maps[1], maps[2], cv2.INTER_LINEAR)
                 Image.fromarray(rgb_out).save(stage_dir / "image_2" / f"{fid}.png")
             if include_depth and fr.depth_basler is not None:
                 dep_out = fr.depth_basler
-                if maps is not None and dep_out.shape[:2] == (seq.calib.basler.height, seq.calib.basler.width):
+                if maps is not None and dep_out.shape[:2] == (calib.basler.height, calib.basler.width):
                     import cv2
 
                     dep_out = cv2.remap(dep_out, maps[1], maps[2], cv2.INTER_NEAREST)
@@ -150,5 +157,5 @@ def export_kitti_sequence(
         "pose_convention": "kitti_camera_0_rebased" if wrote_poses else None,
         "missing_pose_frame_ids": missing_pose_ids,
         "images_undistorted": rectified_applied,
-        "calibration_version": seq.calib.version,
+        "calibration_version": calib.version,
     }

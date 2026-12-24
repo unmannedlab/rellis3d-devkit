@@ -10,7 +10,7 @@ def main() -> None:
 
     calib = Calibration.for_sequence("00000")
     T_pylon_os1 = calib.get_transform("pylon_camera", "os1_lidar")
-    print("\nConfirmed 2026-12-22 T_pylon_os1:\n", T_pylon_os1.round(4))
+    print("\n2026-12-24 T_pylon_os1:\n", T_pylon_os1.round(4))
     print("Nerian stereo fB (px*m):", round(calib.stereo.fB_px_m, 3))
 
     ont = Ontology.load()

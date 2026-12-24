@@ -14,6 +14,7 @@ from pathlib import Path
 
 from tqdm import tqdm
 
+from rellis3d_devkit.calibration import DEFAULT_CALIBRATION_FILE, RELEASED_DEPTH_CALIBRATION_FILE
 from rellis3d_devkit.config import DataPaths
 from rellis3d_devkit.registry import REGISTRY_DIR, get_package, get_sequence
 
@@ -272,10 +273,10 @@ def extract_zip(
 
 
 def sync_bundled_calibrations(paths: DataPaths, *, overwrite: bool = False) -> list[Path]:
-    """Ensure `<root>/calibration/` matches bundled 2026-12-22 calibration & ontology SHA-256."""
+    """Ensure `<root>/calibration/` matches the bundled calibration files & ontology by SHA-256."""
     paths.calibration_dir.mkdir(parents=True, exist_ok=True)
     written: list[Path] = []
-    for fname in ("calib_20261222.yaml", "ontology.yaml"):
+    for fname in (DEFAULT_CALIBRATION_FILE, RELEASED_DEPTH_CALIBRATION_FILE, "ontology.yaml"):
         src = REGISTRY_DIR / fname
         dst = paths.calibration_dir / fname
         if overwrite or not dst.exists() or _sha256_file(dst) != _sha256_file(src):

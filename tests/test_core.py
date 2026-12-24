@@ -1,4 +1,4 @@
-"""Core SDK tests: registries, 2026-12-22 calibration, 20-class ontology, I/O, and ROS bag reader."""
+"""Core SDK tests: registries, bundled calibration, 20-class ontology, I/O, and ROS bag reader."""
 
 from __future__ import annotations
 

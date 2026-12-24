@@ -63,7 +63,7 @@ def export_rgbd_ply(
     if fr.depth_basler is None:
         raise FileNotFoundError(f"Frame {frame_id} in sequence {seq.meta.name} has no Basler depth PNG.")
 
-    pts, u, v = seq.calib.backproject_basler_depth(
+    pts, u, v = seq.released_depth_calib.backproject_basler_depth(
         fr.depth_basler,
         target_frame=target_frame,
         min_depth=min_depth_m,
@@ -107,5 +107,6 @@ def export_rgbd_ply(
         "requested_color_mode": color_mode,
         "actual_color_mode": actual_mode,
         "num_points": int(pts.shape[0]),
+        "calibration_version": seq.released_depth_calib.version,
         "out_path": str(saved),
     }

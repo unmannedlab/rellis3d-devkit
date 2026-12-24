@@ -8,6 +8,7 @@ from typing import Any
 import numpy as np
 from scipy.spatial.transform import Rotation
 
+from rellis3d_devkit.calibration import Calibration
 from rellis3d_devkit.io.sequence import RellisSequence
 
 
@@ -18,14 +19,14 @@ def _set_rerun_time(rr: Any, timeline: str, timestamp_s: float) -> None:
         rr.set_time_seconds(timeline, float(timestamp_s))
 
 
-def _undistort_basler_maps(seq: RellisSequence) -> tuple[np.ndarray, np.ndarray, np.ndarray] | None:
+def _undistort_basler_maps(calib: Calibration) -> tuple[np.ndarray, np.ndarray, np.ndarray] | None:
     try:
         import cv2
     except ImportError:
         return None
-    w, h = seq.calib.basler.width, seq.calib.basler.height
-    K = seq.calib.basler.K.copy()
-    dist = seq.calib.basler.dist.copy()
+    w, h = calib.basler.width, calib.basler.height
+    K = calib.basler.K.copy()
+    dist = calib.basler.dist.copy()
     new_K, _ = cv2.getOptimalNewCameraMatrix(K, dist, (w, h), alpha=0.0, newImgSize=(w, h))
     m1, m2 = cv2.initUndistortRectifyMap(K, dist, np.eye(3), new_K, (w, h), cv2.CV_32FC1)
     return new_K, m1, m2
@@ -59,8 +60,12 @@ def visualize_sequence_rerun(
     if max_frames is not None and int(max_frames) < 0:
         raise ValueError(f"max_frames must be >= 0, got {max_frames}")
 
-    maps = _undistort_basler_maps(seq) if undistort_basler else None
+    maps = _undistort_basler_maps(seq.calib) if undistort_basler else None
     K_basler_viz = maps[0] if maps is not None else seq.calib.basler.K
+    # Released depth that contains LiDAR data keeps the calibration it was rendered with.
+    dcal = seq.released_depth_calib
+    depth_maps = _undistort_basler_maps(dcal) if undistort_basler else None
+    K_depth_viz = depth_maps[0] if depth_maps is not None else dcal.basler.K
 
     rr.init(f"RELLIS-3D / {seq.meta.name}", spawn=(spawn and save_rrd is None))
     if save_rrd is not None:
@@ -78,16 +83,15 @@ def visualize_sequence_rerun(
             )
 
         # Static camera & Velodyne extrinsics in os1_lidar ego frame
-        for cam_name, frame_key, K, res in [
-            ("basler", "pylon_camera", K_basler_viz, [seq.calib.basler.width, seq.calib.basler.height]),
-            (
-                "nerian_left_rect",
-                "nerian_left_rect",
-                seq.calib.stereo.rect_left_intrinsics.K,
-                [seq.calib.stereo.width, seq.calib.stereo.height],
-            ),
+        basler_res = [seq.calib.basler.width, seq.calib.basler.height]
+        nerian_res = [seq.calib.stereo.width, seq.calib.stereo.height]
+        for cam_name, cal, frame_key, K, res in [
+            ("basler", seq.calib, "pylon_camera", K_basler_viz, basler_res),
+            ("nerian_left_rect", seq.calib, "nerian_left_rect", seq.calib.stereo.rect_left_intrinsics.K, nerian_res),
+            ("basler_depth", dcal, "pylon_camera", K_depth_viz, basler_res),
+            ("nerian_left_rect_depth", dcal, "nerian_left_rect", dcal.stereo.rect_left_intrinsics.K, nerian_res),
         ]:
-            T_ego_cam = seq.calib.get_transform("os1_lidar", frame_key)
+            T_ego_cam = cal.get_transform("os1_lidar", frame_key)
             q_xyzw = Rotation.from_matrix(T_ego_cam[:3, :3]).as_quat()
             rr.log(
                 f"world/ego/cameras/{cam_name}",
@@ -180,18 +184,18 @@ def visualize_sequence_rerun(
                 rr.log("world/ego/cameras/basler/semantic", rr.Image(seq.ontology.colorize(lbl_v, is_raw=True)))
             if fr.depth_basler is not None:
                 dep_v = fr.depth_basler
-                if maps is not None and dep_v.shape[:2] == (seq.calib.basler.height, seq.calib.basler.width):
+                if depth_maps is not None and dep_v.shape[:2] == (seq.calib.basler.height, seq.calib.basler.width):
                     import cv2
 
-                    dep_v = cv2.remap(dep_v, maps[1], maps[2], cv2.INTER_NEAREST)
-                rr.log("world/ego/cameras/basler/depth", rr.DepthImage(dep_v, meter=1.0))
+                    dep_v = cv2.remap(dep_v, depth_maps[1], depth_maps[2], cv2.INTER_NEAREST)
+                rr.log("world/ego/cameras/basler_depth/depth", rr.DepthImage(dep_v, meter=1.0))
 
             if fr.nerian_left is not None:
                 rr.log("world/ego/cameras/nerian_left_rect/rgb", rr.Image(fr.nerian_left))
             if fr.nerian_right is not None:
                 rr.log("world/ego/cameras/nerian_right_rect/rgb", rr.Image(fr.nerian_right))
             if fr.depth_fused is not None:
-                rr.log("world/ego/cameras/nerian_left_rect/depth_fused", rr.DepthImage(fr.depth_fused, meter=1.0))
+                rr.log("world/ego/cameras/nerian_left_rect_depth/depth_fused", rr.DepthImage(fr.depth_fused, meter=1.0))
             if fr.depth_pure is not None:
                 rr.log("world/ego/cameras/nerian_left_rect/depth_pure", rr.DepthImage(fr.depth_pure, meter=1.0))
 

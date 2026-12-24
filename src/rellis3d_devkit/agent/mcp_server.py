@@ -111,7 +111,7 @@ def create_mcp_server():
     mcp = server_cls(
         "rellis3d-devkit",
         instructions=(
-            "Tools for querying RELLIS-3D off-road dataset metadata, confirmed 2026-12-22 "
+            "Tools for querying RELLIS-3D off-road dataset metadata, default 2026-12-24 "
             "multi-sensor calibration, 20-class ontology, 16-bit stereo/RGB-D depth release, "
             "local dataset inventory, and official 2D/3D/depth/odometry benchmark evaluation."
         ),
@@ -124,7 +124,7 @@ def create_mcp_server():
 
     @mcp.tool()
     def rellis3d_get_sequence_info(sequence: str) -> dict[str, Any]:
-        """Return metadata, known issues, and 2026-12-22 calibration summary for one sequence."""
+        """Return metadata, known issues, and 2026-12-24 calibration summary for one sequence."""
         meta = get_sequence(sequence)
         calib = Calibration.for_sequence(meta.name)
         return {"sequence": meta.to_dict(), "calibration": calib.summary_dict()}
@@ -135,7 +135,7 @@ def create_mcp_server():
         target_frame: str | None = None,
         source_frame: str | None = None,
     ) -> dict[str, Any]:
-        """Return confirmed 2026-12-22 calibration summary and optional 4x4 SE(3) T_target_source."""
+        """Return default 2026-12-24 calibration summary and optional 4x4 SE(3) T_target_source."""
         if (target_frame is None) != (source_frame is None):
             raise ValueError("Provide both `target_frame` and `source_frame`, or omit both.")
         calib = Calibration.for_sequence(sequence)
