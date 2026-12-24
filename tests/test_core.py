@@ -41,7 +41,7 @@ def test_registries_complete() -> None:
     assert get_package("depth_basler_rgbd").size_bytes > 3_000_000_000
 
 
-def test_calibration_se3_projections_and_day_shift() -> None:
+def test_calibration_se3_projections_and_vn300_mounting() -> None:
     cal0 = Calibration.for_sequence("00000")
     cal2 = Calibration.for_sequence("00002")
 
@@ -51,12 +51,10 @@ def test_calibration_se3_projections_and_day_shift() -> None:
     T_roundtrip = cal0.get_transform("pylon_camera", "os1_lidar") @ cal0.get_transform("os1_lidar", "pylon_camera")
     np.testing.assert_allclose(T_roundtrip, np.eye(4), atol=1e-12)
 
-    # VN-300 day-1 vs day-2 yaw shift (~3.22 deg)
+    # The VN-300 mounting did not change between the two recording days
     T_vn_0 = cal0.get_transform("os1_lidar", "vectornav_imu")
     T_vn_2 = cal2.get_transform("os1_lidar", "vectornav_imu")
-    R_diff = T_vn_2[:3, :3].T @ T_vn_0[:3, :3]
-    angle_deg = float(np.degrees(np.arccos(np.clip((np.trace(R_diff) - 1.0) / 2.0, -1.0, 1.0))))
-    assert 2.8 < angle_deg < 3.6
+    np.testing.assert_allclose(T_vn_0, T_vn_2, atol=1e-12)
 
     # Basler back-projection -> forward projection consistency
     depth = np.zeros((1200, 1920), dtype=np.float32)

@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import bz2
 import struct
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -24,6 +24,15 @@ _HEADER_BEARING_TYPES = (
     "geometry_msgs/Vector3Stamped",
     "geometry_msgs/PointStamped",
 )
+
+
+# Seconds from ``Header.stamp`` to the middle of the measurement. Both LiDARs sweep for ~100 ms, but the
+# Ouster driver stamps the first column while the Velodyne driver stamps the last packet, so equal stamps
+# are sweeps ~100 ms apart. Topics not listed here (cameras, IMUs) are used as stamped.
+LIDAR_STAMP_TO_MID_S: Mapping[str, float] = {
+    "/os1_cloud_node/points": 0.05,
+    "/velodyne_points": -0.05,
+}
 
 
 def _has_ros_header(msgtype: str) -> bool:
@@ -579,8 +588,14 @@ class RellisBagReader:
         start_offset_s: float = 0.0,
         duration_s: float | None = None,
         horizon_s: float = 0.75,
+        stamp_to_mid_s: Mapping[str, float] | None = None,
     ) -> Iterator[dict[str, Any]]:
         """Yield hardware-timestamp (`Header.stamp`) synchronized bundles anchored on ``anchor_topic``.
+
+        LiDAR sweeps are matched by their middle, ``Header.stamp + stamp_to_mid_s[topic]`` (default
+        ``LIDAR_STAMP_TO_MID_S``), because the two LiDARs stamp opposite ends of the sweep.
+        ``dt_from_anchor_s`` is the difference between those times; ``header_timestamp`` stays the raw
+        anchor stamp. Pass ``stamp_to_mid_s={}`` to match raw header stamps instead.
 
         Handles permuted record order and sensor-specific ROS write delays (e.g. Basler +25 ms,
         Nerian +114 ms, Ouster +120 ms) strictly via ``header_timestamp`` rather than bag time.
@@ -590,6 +605,8 @@ class RellisBagReader:
             raise ValueError("drop_policy must be 'drop' or 'partial'.")
         other_topics = [t for t in topics if t != anchor_topic]
         all_topics = [anchor_topic, *other_topics]
+        offsets = LIDAR_STAMP_TO_MID_S if stamp_to_mid_s is None else stamp_to_mid_s
+        shift = {t: float(offsets.get(t, 0.0)) for t in all_topics}
 
         anchors: list[BagMessage] = []
         buffers: dict[str, list[BagMessage]] = {t: [] for t in other_topics}
@@ -608,6 +625,7 @@ class RellisBagReader:
                 bundle: dict[str, BagMessage | None] = {anchor_topic: am}
                 deltas: dict[str, float | None] = {anchor_topic: 0.0}
                 complete = True
+                t_a_mid = t_a + shift[anchor_topic]
                 for ot in other_topics:
                     cands = buffers[ot]
                     best: BagMessage | None = None
@@ -616,7 +634,7 @@ class RellisBagReader:
                         t_c = cm.header_timestamp
                         if t_c is None:
                             continue
-                        dt = abs(t_c - t_a)
+                        dt = abs(t_c + shift[ot] - t_a_mid)
                         if dt < best_dt:
                             best_dt = dt
                             best = cm
@@ -626,7 +644,7 @@ class RellisBagReader:
                         deltas[ot] = None
                     else:
                         bundle[ot] = best
-                        deltas[ot] = float(best.header_timestamp) - t_a  # type: ignore[arg-type]
+                        deltas[ot] = float(best.header_timestamp) + shift[ot] - t_a_mid  # type: ignore[arg-type]
                 if complete or drop_policy == "partial":
                     yield {
                         "header_timestamp": t_a,

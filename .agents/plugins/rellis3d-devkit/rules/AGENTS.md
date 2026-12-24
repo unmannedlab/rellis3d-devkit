@@ -6,9 +6,10 @@ Use `rellis3d_devkit` / `rellis3d-devkit` instead of writing ad-hoc SemanticKITT
 1. **Use the confirmed `2026-12-22` calibration bundle**: Always resolve extrinsics and intrinsics via `Calibration.load()` (bundled from the verified `2026-12-22` multi-sensor recovery).
    - **Never invert `vel2os1.yaml`**: `vel2os1.yaml` already stores `T_os1_vel` (`t_z = -0.223 m` in confirmed bundle / `-0.092 m` in legacy file). Older code in `utils/lidar2img.ipynb` mistakenly inverted it.
    - **Basler distortion**: `camera_info.txt` omits distortion; always use full `pylon_camera_info.yaml` (`plumb_bob` 5-param distortion) bundled in `Calibration.load().basler`.
-   - **VN-300 IMU yaw shift**: VectorNav VN-300 yaw shifted by ~3.2° between recording day 1 (`2020-02-13`: `00000`, `00001`, `00003`) and day 2 (`2020-02-15`: `00002`, `00004`). Use `Calibration.for_sequence(seq)` when accessing IMU extrinsics.
+   - **VN-300 IMU mounting is the same on both days**: earlier versions applied a ~3.2° yaw shift to the `2020-02-13` sequences (`00000`, `00001`, `00003`). Per-sequence gyro alignment shows no such shift (agreement within 0.15°), so it is no longer applied; `vn300_day_yaw_shift_deg` remains in `calib_20261222.yaml` only because that file's SHA-256 is pinned.
 2. **Hardware timestamp synchronization (`header.stamp` vs bag write time)**:
    - In RELLIS-3D merged ROS 1 bags, ROS transport latency adds `~35 ms` (Basler), `~121–123 ms` (Nerian), and `~123–127 ms` (Ouster) to bag record write timestamps. Always synchronize using `std_msgs/Header.stamp` (handled automatically by `RellisBagReader`).
+   - **The two LiDARs stamp opposite ends of the ~100 ms sweep**: Ouster `header.stamp` is the first column, Velodyne `header.stamp` is the last packet. Equal stamps are sweeps ~100 ms apart (~13 cm at driving speed). `RellisBagReader.iter_synchronized` matches LiDARs by mid-sweep (`LIDAR_STAMP_TO_MID_S`); pass `stamp_to_mid_s={}` for raw stamps.
 3. **20-class sparse raw IDs vs contiguous train IDs**:
    - Raw 2D PNG masks (`pylon_camera_node_label_id`) and 3D `.label` files (`uint32 & 0xFFFF`) use **sparse raw IDs** `{0, 1, 3, 4, 5, 6, 7, 8, 9, 10, 12, 15, 17, 18, 19, 23, 27, 31, 33, 34}`. Always remap via `Ontology.load().raw_to_contiguous()` (contiguous `0..19`, ignore `0 = void`).
 4. **Stereo Depth & Dense RGB-D (`2026-12-22` release)**:

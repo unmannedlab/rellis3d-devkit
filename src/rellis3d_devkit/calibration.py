@@ -9,7 +9,6 @@ from typing import Any
 
 import numpy as np
 import yaml
-from scipy.spatial.transform import Rotation
 
 from rellis3d_devkit.geometry import (
     invert_se3,
@@ -128,7 +127,9 @@ class Calibration:
             for name, mat in data["transforms_T_anchor_sensor"].items()
         }
 
-        # Apply known ~3.22 deg VN-300 yaw offset for 2020-02-13 sequences (00000/00001/00003)
+        # `vn300_day_yaw_shift_deg` in calib_20261222.yaml (3.22 deg on 2020-02-13) is deliberately not
+        # applied: gyro alignment of each sequence gives the same VN-300 mounting on both recording days
+        # to within 0.15 deg. The entry stays in the YAML only because its SHA-256 is pinned.
         imu_meta = data.get("imu_time_offsets_ms", {})
         self.imu_time_offsets_ms: dict[str, float] = {
             k: float(v) for k, v in imu_meta.items() if isinstance(v, (int, float))
@@ -172,15 +173,6 @@ class Calibration:
             if seq_canonical is not None and seq_canonical in self.all_sequence_timing_diagnostics_ms
             else None
         )
-        if seq_canonical is not None and "vectornav_imu" in raw_tfs:
-            day_group = get_sequence(seq_canonical).imu_day_group
-            yaw_map = imu_meta.get("vn300_day_yaw_shift_deg", {})
-            yaw_deg = float(yaw_map.get(day_group, 0.0))
-            if abs(yaw_deg) > 1e-6:
-                R_yaw = Rotation.from_euler("z", yaw_deg, degrees=True).as_matrix()
-                T_vn = raw_tfs["vectornav_imu"].copy()
-                T_vn[:3, :3] = T_vn[:3, :3] @ R_yaw
-                raw_tfs["vectornav_imu"] = T_vn
 
         self._T_anchor_sensor: dict[str, np.ndarray] = {k: _ro(v) for k, v in raw_tfs.items()}
 

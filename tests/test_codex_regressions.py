@@ -301,6 +301,7 @@ def test_bag_hardware_sync_per_message_window_and_decoders(tmp_path: Path) -> No
             "/pylon_camera_node/image_raw",
             ["/nerian/left/image_raw", "/os1_cloud_node/points"],
             slop_s=0.01,
+            stamp_to_mid_s={},  # this checks header-vs-bag time only; sweep timing is in test_lidar_stamp_sync.py
         )
     )
     assert len(synced) == 2

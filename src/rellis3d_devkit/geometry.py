@@ -61,6 +61,23 @@ def distort_normalized_plumb_bob(
     return xd, yd
 
 
+def plumb_bob_max_radius_sq(dist: np.ndarray | None) -> float:
+    """Squared normalized radius up to which radial `plumb_bob` distortion keeps growing outward.
+
+    Beyond it the polynomial folds back, so rays far outside the field of view would land inside
+    the image again. Returns ``inf`` when the model never folds.
+    """
+    if dist is None:
+        return float("inf")
+    d = np.zeros(5, dtype=np.float64)
+    d_in = np.asarray(dist, dtype=np.float64).ravel()
+    d[: min(5, d_in.size)] = d_in[:5]
+    # d/dr [r (1 + k1 r^2 + k2 r^4 + k3 r^6)] = 1 + 3 k1 s + 5 k2 s^2 + 7 k3 s^3, with s = r^2
+    roots = np.roots([7.0 * d[4], 5.0 * d[1], 3.0 * d[0], 1.0])
+    real = roots.real[(np.abs(roots.imag) < 1e-9) & (roots.real > 0.0)]
+    return float(real.min()) if real.size else float("inf")
+
+
 def undistort_pixels_plumb_bob(
     u: np.ndarray,
     v: np.ndarray,
@@ -128,7 +145,8 @@ def project_points_pinhole(
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Project 3D points into a pinhole camera with optional 5-param plumb_bob distortion.
 
-    Returns ``(uv (N, 2), z (N,), valid (N,) bool)``.
+    Returns ``(uv (N, 2), z (N,), valid (N,) bool)``. Rays outside the range where the distortion
+    model is one-to-one are marked invalid (see :func:`plumb_bob_max_radius_sq`).
     """
     pts_cam = transform_points(T_cam_src, points_3d)
     z = pts_cam[:, 2]
@@ -144,6 +162,7 @@ def project_points_pinhole(
     uv = np.column_stack([u, v])
     valid = (
         in_front
+        & (x * x + y * y < plumb_bob_max_radius_sq(dist))
         & np.isfinite(u)
         & np.isfinite(v)
         & (u >= float(margin))

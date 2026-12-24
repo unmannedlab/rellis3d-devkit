@@ -43,7 +43,7 @@ def run_dataset_audit(data_root: str | Path | None = None) -> dict[str, Any]:
     checks: list[dict[str, Any]] = []
     paths = DataPaths.resolve(data_root)
 
-    # 1. Bundled 2026-12-22 calibration invariants (orthonormality, det=+1, confirmed constants, day shift)
+    # 1. Bundled 2026-12-22 calibration invariants (orthonormality, det=+1, confirmed constants, VN-300 mounting)
     cal0 = Calibration.for_sequence("00000")
     cal2 = Calibration.for_sequence("00002")
     cal_errs: list[str] = []
@@ -73,8 +73,8 @@ def run_dataset_audit(data_root: str | Path | None = None) -> dict[str, Any]:
         "os1_lidar", "vectornav_imu"
     )[:3, :3]
     vn_shift_deg = float(np.degrees(np.arccos(np.clip((np.trace(R_vn_diff) - 1.0) * 0.5, -1.0, 1.0))))
-    if not (2.8 < vn_shift_deg < 3.6):
-        cal_errs.append(f"Unexpected VN-300 day shift {vn_shift_deg:.2f} deg (expected ~3.22 deg)")
+    if vn_shift_deg > 0.01:
+        cal_errs.append(f"VN-300 mounting differs between days by {vn_shift_deg:.2f} deg (expected none)")
 
     # Check local synced calibration YAML hash if present
     local_calib = paths.calibration_dir / "calib_20261222.yaml"
@@ -86,7 +86,7 @@ def run_dataset_audit(data_root: str | Path | None = None) -> dict[str, Any]:
             _check(
                 "calibration_invariants",
                 "PASS",
-                "Confirmed 2026-12-22 SE(3) transforms, det=+1, distortion, stereo fB/affine, and VN-300 day shift verified.",
+                "Confirmed 2026-12-22 SE(3) transforms, det=+1, distortion, stereo fB/affine, and one VN-300 mounting for both days verified.",
                 {
                     "max_ortho_err": round(max_ortho_err, 9),
                     "T_os1_vel_tz_m": round(vel_tz, 4),
