@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
@@ -17,7 +18,7 @@ from rellis3d_devkit.eval.segmentation import (
 from rellis3d_devkit.io.sequence import load_kitti_bin, load_semantickitti_label
 from rellis3d_devkit.ontology import Ontology
 
-# Exact 4 startup scans in official Rellis_3D_os1_cloud_node_semantickitti_label_id_20210614.zip
+# Exact 4 startup Ouster OS1-64 scans in Rellis_3D_os1_cloud_node_semantickitti_label_id_20210614.zip
 # that assign nonzero class IDs (202,491 points total) to missing (0, 0, 0) returns.
 KNOWN_GHOST_ZERO_RETURN_SCANS: tuple[str, ...] = (
     "00000/000000",
@@ -25,6 +26,8 @@ KNOWN_GHOST_ZERO_RETURN_SCANS: tuple[str, ...] = (
     "00002/000001",
     "00003/000000",
 )
+
+_SEQ_RE = re.compile(r"^0000[0-4]$")
 
 
 def _collect_files_rel(directory: Path, suffix: str) -> dict[str, Path]:
@@ -40,20 +43,71 @@ def _collect_files_rel(directory: Path, suffix: str) -> dict[str, Path]:
     return out
 
 
-def _normalize_seq_frame(key: str) -> str:
-    """Extract canonical ``<seq>/<frame>`` pair from keys like ``00000/os1_.../000000`` or ``00000/000000``."""
+def _extract_scan_identity(key: str) -> tuple[str | None, str | None, str]:
+    """Extract explicit ``(sequence, sensor, frame)`` from a relative scan/label key.
+
+    Supports flat ``00000/000000``, prefixed ``Rellis-3D/00000/os1_cloud_node_kitti_bin/000000``,
+    and sensor-specific Velodyne paths without collapsing sequences or conflating sensors.
+    """
     parts = Path(key).with_suffix("").parts
-    if len(parts) >= 2:
-        return f"{parts[0]}/{parts[-1]}"
-    return parts[-1] if parts else key
+    frame = parts[-1] if parts else key
+    seq: str | None = None
+    sensor: str | None = None
+    for part in parts[:-1]:
+        if _SEQ_RE.fullmatch(part):
+            seq = part
+        low = part.lower()
+        if "os1" in low or "ouster" in low:
+            sensor = "os1"
+        elif "vel" in low or "velodyne" in low:
+            sensor = "vel"
+    return seq, sensor, frame
 
 
-def _resolve_points_path(key: str, pts_map: dict[str, Path], pts_by_sf: dict[str, Path]) -> Path | None:
+def _index_points_by_identity(
+    pts_map: dict[str, Path],
+) -> tuple[dict[tuple[str | None, str | None, str], list[Path]], dict[tuple[str | None, str], list[Path]]]:
+    by_full: dict[tuple[str | None, str | None, str], list[Path]] = {}
+    by_sf: dict[tuple[str | None, str], list[Path]] = {}
+    for k, p in pts_map.items():
+        seq, sensor, frame = _extract_scan_identity(k)
+        by_full.setdefault((seq, sensor, frame), []).append(p)
+        by_sf.setdefault((seq, frame), []).append(p)
+    return by_full, by_sf
+
+
+def _resolve_points_path(
+    key: str,
+    pts_map: dict[str, Path],
+    by_full: dict[tuple[str | None, str | None, str], list[Path]],
+    by_sf: dict[tuple[str | None, str], list[Path]],
+) -> Path | None:
     if key in pts_map:
         return pts_map[key]
-    sf = _normalize_seq_frame(key)
-    if sf in pts_by_sf:
-        return pts_by_sf[sf]
+    seq, sensor, frame = _extract_scan_identity(key)
+    # 1. Exact (seq, sensor, frame) match when sensor is encoded
+    if sensor is not None:
+        cands = by_full.get((seq, sensor, frame), [])
+        if len(cands) == 1:
+            return cands[0]
+        if len(cands) > 1:
+            raise ValueError(f"Ambiguous point clouds for '{key}' ({seq}/{sensor}/{frame}): {cands}")
+        # Allow sensor-agnostic flat points_dir (<seq>/<frame>.bin) only if unambiguous
+        cands_none = by_full.get((seq, None, frame), [])
+        if len(cands_none) == 1:
+            return cands_none[0]
+        if len(cands_none) > 1:
+            raise ValueError(f"Ambiguous point clouds for '{key}': {cands_none}")
+        return None
+    # 2. Sensor not encoded in label key -> require unique (seq, frame) match across points_dir
+    cands_sf = by_sf.get((seq, frame), [])
+    if len(cands_sf) == 1:
+        return cands_sf[0]
+    if len(cands_sf) > 1:
+        raise ValueError(
+            f"Ambiguous point clouds for '{key}' (found {len(cands_sf)} candidates: {cands_sf}). "
+            "Pass sensor-specific directories or include sensor subfolders in keys."
+        )
     return None
 
 
@@ -76,13 +130,14 @@ def evaluate_lidar_segmentation_dirs(
     points_dir : optional directory of corresponding SemanticKITTI ``.bin`` point clouds
         When provided with ``filter_zero_returns=True`` (default), missing ``(0, 0, 0)``
         returns are masked to ``ignore_index`` in ground truth before updating metrics, so
-        the 4 official startup scans with nonzero labels on missing returns (``00000/000000``,
-        ``00002/000000``, ``00002/000001``, ``00003/000000``) cannot distort scores.
+        the 4 official startup Ouster scans with nonzero labels on missing returns
+        (``00000/000000``, ``00002/000000``, ``00002/000001``, ``00003/000000``) cannot distort scores.
     filter_zero_returns : bool, default True
-        Enable zero-return masking when ``points_dir`` is given, and block silent
-        ``submittable=True`` certification if any of the 4 known startup ghost scans are
-        evaluated without ``points_dir``. Pass ``filter_zero_returns=False`` explicitly to
-        reproduce legacy label-only scoring for historical comparison.
+        Enable zero-return masking when ``points_dir`` is given. Official ``submittable=True``
+        certification requires both canonical official split verification (exact key-set SHA-256)
+        and XYZ zero-return filtering whenever known Ouster ghost scans are present. Pass
+        ``filter_zero_returns=False`` explicitly to reproduce legacy label-only scoring
+        (reported under ``legacy_submittable`` rather than corrected official ``submittable``).
     """
     ont = Ontology.load()
     gt_map = _collect_files_rel(Path(gt_dir), ".label")
@@ -91,11 +146,11 @@ def evaluate_lidar_segmentation_dirs(
         raise ValueError(f"No GT `.label` files found in {gt_dir}")
 
     pts_map: dict[str, Path] = {}
-    pts_by_sf: dict[str, Path] = {}
+    pts_by_full: dict[tuple[str | None, str | None, str], list[Path]] = {}
+    pts_by_sf: dict[tuple[str | None, str], list[Path]] = {}
     if points_dir is not None:
         pts_map = _collect_files_rel(Path(points_dir), ".bin")
-        for k, p in pts_map.items():
-            pts_by_sf.setdefault(_normalize_seq_frame(k), p)
+        pts_by_full, pts_by_sf = _index_points_by_identity(pts_map)
 
     official_keys: set[str] | None = None
     if split_manifest is not None:
@@ -143,7 +198,7 @@ def evaluate_lidar_segmentation_dirs(
         pred_c = ont.raw_to_contiguous(pred_raw, strict=strict) if raw_pred_ids else pred_raw
 
         if use_xyz_filter:
-            bin_p = _resolve_points_path(key, pts_map, pts_by_sf)
+            bin_p = _resolve_points_path(key, pts_map, pts_by_full, pts_by_sf)
             if bin_p is None:
                 raise ValueError(
                     f"Missing `.bin` point cloud for '{key}' under {points_dir} with filter_zero_returns=True."
@@ -159,8 +214,9 @@ def evaluate_lidar_segmentation_dirs(
                 ghost_nonzero_gt_points_ignored += int(np.count_nonzero(zero_mask & (gt_c != ont.ignore_index)))
                 gt_c = np.where(zero_mask, ont.ignore_index, gt_c)
         else:
-            sf = _normalize_seq_frame(key)
-            if sf in KNOWN_GHOST_ZERO_RETURN_SCANS:
+            seq, sensor, frame = _extract_scan_identity(key)
+            # Only flag Ouster startup ghost scans (never Velodyne VLP-32C scans)
+            if sensor != "vel" and seq is not None and f"{seq}/{frame}" in KNOWN_GHOST_ZERO_RETURN_SCANS:
                 ghost_scans_unfiltered.append(key)
 
         cm.update(pred_c, gt_c, strict=strict)
@@ -173,26 +229,30 @@ def evaluate_lidar_segmentation_dirs(
     metrics["total_evaluated_points"] = metrics.pop("total_evaluated_pixels")
     metrics["invalid_prediction_points"] = metrics.pop("invalid_prediction_pixels")
 
-    split_source, canonical_name, canonical_match = classify_split_source(
+    split_source, canonical_name, canonical_match, keyset_sha = classify_split_source(
         split_manifest=split_manifest,
         expected_keys=expected_keys,
         resolved_keys=official_keys,
         canonical_splits=CANONICAL_LIDAR_SPLITS,
     )
-    official_verified = bool(
+    caller_split_complete = bool(
         official_keys is not None
         and len(missing) == 0
         and len(extra) == 0
         and evaluated == len(official_keys)
     )
-    ghost_blocked = bool(filter_zero_returns and not use_xyz_filter and len(ghost_scans_unfiltered) > 0)
-    submittable = bool(
+    official_verified = bool(canonical_match and caller_split_complete)
+    base_valid = bool(
         strict
         and official_verified
-        and not ghost_blocked
         and metrics["total_evaluated_points"] > 0
         and metrics["invalid_prediction_points"] == 0
     )
+    # Official corrected certification requires zero-return filtering whenever known ghost scans appear;
+    # legacy label-only scoring reports legacy_submittable separately so protocols never mix.
+    submittable = bool(base_valid and (use_xyz_filter or len(ghost_scans_unfiltered) == 0))
+    legacy_submittable = bool(base_valid and not use_xyz_filter)
+
     return {
         "task": "semantic_segmentation_3d",
         "strict": bool(strict),
@@ -202,10 +262,13 @@ def evaluate_lidar_segmentation_dirs(
         "ghost_nonzero_gt_points_ignored": ghost_nonzero_gt_points_ignored,
         "ghost_scans_unfiltered": ghost_scans_unfiltered,
         "split_verification_source": split_source,
+        "split_keyset_sha256": keyset_sha,
         "canonical_split_name": canonical_name,
         "canonical_split_match": canonical_match,
+        "caller_split_complete": caller_split_complete,
         "official_split_verified": official_verified,
         "submittable": submittable,
+        "legacy_submittable": legacy_submittable,
         "num_gt_scans": len(target_keys),
         "num_evaluated_scans": evaluated,
         "missing_predictions": len(missing),

@@ -10,6 +10,12 @@ import numpy as np
 
 from rellis3d_devkit.calibration import Calibration
 from rellis3d_devkit.config import DataPaths
+from rellis3d_devkit.eval.segmentation import (
+    CANONICAL_IMAGE_SPLITS,
+    CANONICAL_LIDAR_SPLITS,
+    compute_keyset_sha256,
+    load_manifest_keys,
+)
 from rellis3d_devkit.io.sequence import RellisSequence
 from rellis3d_devkit.ontology import Ontology
 from rellis3d_devkit.registry import REGISTRY_DIR, list_sequences
@@ -170,35 +176,53 @@ def run_dataset_audit(data_root: str | Path | None = None) -> dict[str, Any]:
             )
         )
 
-    # 4. Official split presence & disjointness (both 2D image splits and 3D LiDAR splits)
-    for check_name, file_names, label in [
-        ("split_disjointness", ("train.lst", "val.lst", "test.lst"), "image"),
-        ("lidar_split_disjointness", ("pt_train.lst", "pt_val.lst", "pt_test.lst"), "LiDAR"),
+    # 4. Official split presence, canonical count/SHA-256, and disjointness (both input & label tokens!)
+    for check_name, canonical_map, label in [
+        ("split_disjointness", CANONICAL_IMAGE_SPLITS, "image"),
+        ("lidar_split_disjointness", CANONICAL_LIDAR_SPLITS, "LiDAR"),
     ]:
-        split_sets: dict[str, set[str]] = {}
+        file_names = tuple(canonical_map.keys())
+        first_sets: dict[str, set[str]] = {}
+        last_sets: dict[str, set[str]] = {}
+        digest_errs: list[str] = []
         for sp_name in file_names:
             p = paths.find_split_file(sp_name)
             if p is not None:
-                split_sets[sp_name] = {
-                    ln.strip().split()[0] for ln in p.read_text(encoding="utf-8").splitlines() if ln.strip()
-                }
-        if len(split_sets) == 3:
+                lines = [ln.strip().split() for ln in p.read_text(encoding="utf-8").splitlines() if ln.strip()]
+                first_sets[sp_name] = {parts[0] for parts in lines if parts}
+                last_sets[sp_name] = load_manifest_keys(p)
+                exp_n, exp_sha = canonical_map[sp_name]
+                got_sha = compute_keyset_sha256(last_sets[sp_name])
+                if len(last_sets[sp_name]) != exp_n or got_sha != exp_sha:
+                    digest_errs.append(
+                        f"{sp_name}: got {len(last_sets[sp_name])} keys (sha {got_sha[:12]}), "
+                        f"expected {exp_n} (sha {exp_sha[:12]})"
+                    )
+        if len(first_sets) == 3:
             overlaps: dict[str, int] = {}
-            keys = sorted(split_sets)
+            keys = sorted(first_sets)
             for i in range(len(keys)):
                 for j in range(i + 1, len(keys)):
-                    ov = split_sets[keys[i]] & split_sets[keys[j]]
-                    if ov:
-                        overlaps[f"{keys[i]}&{keys[j]}"] = len(ov)
-            if overlaps:
-                checks.append(_check(check_name, "FAIL", f"{label} split overlap detected: {overlaps}"))
+                    ov_in = first_sets[keys[i]] & first_sets[keys[j]]
+                    ov_lbl = last_sets[keys[i]] & last_sets[keys[j]]
+                    if ov_in:
+                        overlaps[f"input:{keys[i]}&{keys[j]}"] = len(ov_in)
+                    if ov_lbl:
+                        overlaps[f"label:{keys[i]}&{keys[j]}"] = len(ov_lbl)
+            if overlaps or digest_errs:
+                parts_err = []
+                if overlaps:
+                    parts_err.append(f"split overlap: {overlaps}")
+                if digest_errs:
+                    parts_err.append(f"canonical manifest mismatch: {'; '.join(digest_errs)}")
+                checks.append(_check(check_name, "FAIL", f"{label} " + "; ".join(parts_err)))
             else:
                 checks.append(
                     _check(
                         check_name,
                         "PASS",
-                        f"All official {label} train/val/test split lists present and strictly disjoint.",
-                        {k: len(v) for k, v in split_sets.items()},
+                        f"All official {label} train/val/test split lists present, canonical SHA-256 verified, and strictly disjoint.",
+                        {k: len(v) for k, v in last_sets.items()},
                     )
                 )
         else:
@@ -206,8 +230,8 @@ def run_dataset_audit(data_root: str | Path | None = None) -> dict[str, Any]:
                 _check(
                     check_name,
                     "INCOMPLETE",
-                    f"Found {len(split_sets)}/3 official {label} split files ({', '.join(file_names)}).",
-                    {"found": sorted(split_sets.keys())},
+                    f"Found {len(first_sets)}/3 official {label} split files ({', '.join(file_names)}).",
+                    {"found": sorted(first_sets.keys())},
                 )
             )
 

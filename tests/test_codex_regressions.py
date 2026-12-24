@@ -200,13 +200,40 @@ def test_downloader_part_magic_sharded_zipbomb_and_calib_hash(tmp_path: Path) ->
     with pytest.raises(RuntimeError, match="compression ratio"):
         extract_zip(bomb, tmp_path / "bomb_out")
 
-    # Duplicate normalized zip member rejected; aggregate ratio (120x) vs member ratio (300x) enforced
+    # Duplicate normalized zip member rejected; aggregate ratio (120x) and free-space checks enforced
     dup_zip = tmp_path / "dup.zip"
     with zipfile.ZipFile(dup_zip, "w", compression=zipfile.ZIP_DEFLATED) as zf:
         zf.writestr("a/file.txt", b"first")
         zf.writestr("a/./file.txt", b"second")
     with pytest.raises(RuntimeError, match="Duplicate normalized"):
         extract_zip(dup_zip, tmp_path / "dup_out")
+
+    # Member under 300x (~150x) still triggers aggregate limit (120x) when archive-wide ratio exceeds 120x
+    agg_zip = tmp_path / "agg.zip"
+    rng_z = np.random.default_rng(7)
+    # Mix sparse zeros with small noise so member ratio lands between 130x and 280x
+    payload_mid = b"\x00" * (250 * 1024) + rng_z.bytes(1024)
+    with zipfile.ZipFile(agg_zip, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("mid.bin", payload_mid)
+    with pytest.raises(RuntimeError, match="Aggregate compression ratio"):
+        extract_zip(agg_zip, tmp_path / "agg_out")
+
+    # Insufficient free disk space rejected before writing
+    import shutil as _shutil
+
+    ok_zip = tmp_path / "small.zip"
+    with zipfile.ZipFile(ok_zip, "w") as zf:
+        zf.writestr("ok.txt", b"hello world" * 100)
+    orig_du = _shutil.disk_usage
+    def _low_disk(_p: object) -> object:
+        return _shutil._ntuple_diskusage(1000, 999, 1)
+
+    _shutil.disk_usage = _low_disk  # type: ignore[assignment]
+    try:
+        with pytest.raises(RuntimeError, match="Insufficient free disk space"):
+            extract_zip(ok_zip, tmp_path / "small_out")
+    finally:
+        _shutil.disk_usage = orig_du
 
     # Stale/tampered local calibration YAML is refreshed via SHA-256 comparison
     paths = DataPaths.resolve(tmp_path / "data")
@@ -357,6 +384,12 @@ def test_kitti_cam0_poses_ply_strict_depth_int32_and_strict_split(tmp_path: Path
 
 
 def test_lidar_3d_eval_ghost_zero_returns_and_canonical_split_flags(tmp_path: Path) -> None:
+    from rellis3d_devkit.eval.segmentation import (
+        CANONICAL_LIDAR_SPLITS,
+        classify_split_source,
+        compute_keyset_sha256,
+    )
+
     ghost_keys = ["00000/000000", "00002/000000", "00002/000001", "00003/000000"]
     gt_root = tmp_path / "gt"
     pr_root = tmp_path / "pr"
@@ -366,16 +399,14 @@ def test_lidar_3d_eval_ghost_zero_returns_and_canonical_split_flags(tmp_path: Pa
         seq, fid = k.split("/")
         for r in (gt_root, pr_root, pts_root):
             (r / seq).mkdir(parents=True, exist_ok=True)
-        # 2 missing (0,0,0) ghost points labeled person (17), plus 2 valid grass (3) points
         pts = np.array([[0.0, 0.0, 0.0, 0.0], [0.0, 0.0, 0.0, 0.0], [5.0, 0.0, 0.0, 1.0], [6.0, 1.0, 0.0, 1.0]], dtype="<f4")
         gt_lbl = np.array([17, 17, 3, 3], dtype="<u4")
-        # Model correctly predicts void (0) on missing returns and grass (3) on valid returns
         pr_lbl = np.array([0, 0, 3, 3], dtype="<u4")
         pts.tofile(pts_root / seq / f"{fid}.bin")
         gt_lbl.tofile(gt_root / seq / f"{fid}.label")
         pr_lbl.tofile(pr_root / seq / f"{fid}.label")
 
-    # 1. Without points_dir and filter_zero_returns=True -> blocked from submittable certification!
+    # 1. Without points_dir -> ghost_scans_unfiltered populated & submittable=False
     res_blocked = evaluate_lidar_segmentation_dirs(pr_root, gt_root, expected_keys=ghost_keys, strict=True)
     assert res_blocked["zero_return_filtered"] is False
     assert res_blocked["ghost_scans_unfiltered"] == ghost_keys
@@ -383,7 +414,7 @@ def test_lidar_3d_eval_ghost_zero_returns_and_canonical_split_flags(tmp_path: Pa
     assert res_blocked["split_verification_source"] == "caller_expected_keys"
     assert res_blocked["canonical_split_match"] is False
 
-    # 2. With points_dir -> ghost (0,0,0) returns ignored -> perfect 1.0 mIoU on valid returns!
+    # 2. With points_dir -> ghost (0,0,0) returns ignored -> perfect 1.0 mIoU; still not canonical official split
     res_filt = evaluate_lidar_segmentation_dirs(
         pr_root, gt_root, points_dir=pts_root, expected_keys=ghost_keys, strict=True
     )
@@ -392,12 +423,53 @@ def test_lidar_3d_eval_ghost_zero_returns_and_canonical_split_flags(tmp_path: Pa
     assert res_filt["zero_return_points_ignored"] == 8
     assert res_filt["ghost_nonzero_gt_points_ignored"] == 8
     assert res_filt["metrics"]["mIoU"] == 1.0
-    assert res_filt["submittable"] is True
+    assert res_filt["caller_split_complete"] is True
+    assert res_filt["submittable"] is False  # non-canonical 4-scan subset cannot earn official submittable!
 
-    # 3. Legacy unfiltered mode explicitly reproduces historical label-only scoring
+    # 3. Legacy unfiltered mode never receives corrected official submittable=True
     res_leg = evaluate_lidar_segmentation_dirs(
         pr_root, gt_root, filter_zero_returns=False, expected_keys=ghost_keys, strict=True
     )
     assert res_leg["evaluation_protocol"] == "legacy_label_only"
     assert res_leg["metrics"]["mIoU"] < 1.0
-    assert res_leg["submittable"] is True
+    assert res_leg["submittable"] is False
+
+    # 4. Prefixed Rellis-3D/ layout never collapses 00000 and 00001; Velodyne is not flagged as Ouster ghost!
+    pref_root = tmp_path / "pref"
+    for seq_n, has_zero in [("00000", True), ("00001", False)]:
+        (pref_root / "Rellis-3D" / seq_n / "os1_cloud_node_kitti_bin").mkdir(parents=True)
+        (pref_root / "Rellis-3D" / seq_n / "os1_cloud_node_semantickitti_label_id").mkdir(parents=True)
+        pts_s = np.array([[0.0, 0.0, 0.0, 0.0] if has_zero else [4.0, 0.0, 0.0, 1.0], [5.0, 0.0, 0.0, 1.0]], dtype="<f4")
+        lbl_s = np.array([17, 3], dtype="<u4")
+        pts_s.tofile(pref_root / "Rellis-3D" / seq_n / "os1_cloud_node_kitti_bin" / "000000.bin")
+        lbl_s.tofile(pref_root / "Rellis-3D" / seq_n / "os1_cloud_node_semantickitti_label_id" / "000000.label")
+    res_pref = evaluate_lidar_segmentation_dirs(
+        pref_root, pref_root, points_dir=pref_root, strict=True
+    )
+    # Exactly 1 zero return in 00000 and 0 in 00001 -> must NOT reuse 00000's cloud for 00001!
+    assert res_pref["ghost_nonzero_gt_points_ignored"] == 1
+
+    vel_root = tmp_path / "vel_only"
+    (vel_root / "00000" / "vel_cloud_node_semantickitti_label_id").mkdir(parents=True)
+    np.array([3, 3], dtype="<u4").tofile(vel_root / "00000" / "vel_cloud_node_semantickitti_label_id" / "000000.label")
+    res_vel = evaluate_lidar_segmentation_dirs(vel_root, vel_root, strict=True)
+    assert res_vel["ghost_scans_unfiltered"] == []
+
+    # 5. Canonical SHA-256 verification rejects 1-key-swapped manifest with identical count
+    fake_keys = {f"00000/os1_cloud_node_semantickitti_label_id/{i:06d}" for i in range(3343)}
+    src, cname, cmatch, _sha = classify_split_source(
+        split_manifest=Path("pt_test.lst"),
+        expected_keys=None,
+        resolved_keys=fake_keys,
+        canonical_splits=CANONICAL_LIDAR_SPLITS,
+    )
+    assert src == "custom_manifest" and cname is None and cmatch is False
+    # Exact digest match succeeds
+    synthetic_canon = {"mini.lst": (2, compute_keyset_sha256(["a/0", "a/1"]))}
+    src2, cname2, cmatch2, _ = classify_split_source(
+        split_manifest=Path("mini.lst"),
+        expected_keys=None,
+        resolved_keys={"a/0", "a/1"},
+        canonical_splits=synthetic_canon,
+    )
+    assert src2 == "canonical_official_manifest" and cname2 == "mini.lst" and cmatch2 is True

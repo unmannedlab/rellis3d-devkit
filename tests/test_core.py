@@ -260,9 +260,12 @@ def test_rear_comoving_cluster_mask_and_registry_metadata() -> None:
     assert get_sequence("00003").is_clean is False
     assert any("000000.label" in msg for msg in get_sequence("00003").known_issues)
 
-    # Per-sequence timing diagnostics exposed through Calibration API and summary_dict()
+    # Per-sequence timing diagnostics exposed through Calibration API, alias load(), and summary_dict()
     cal3 = Calibration.for_sequence("00003")
+    cal3_alias = Calibration.load(sequence="3")
     assert cal3.sequence_timing_diagnostics_ms is not None
+    assert cal3_alias.sequence == "00003"
+    assert cal3_alias.sequence_timing_diagnostics_ms == cal3.sequence_timing_diagnostics_ms
     assert cal3.sequence_timing_diagnostics_ms["os1_header_minus_cam_ms"] == pytest.approx(34.24)
     assert cal3.timing_diagnostics_meta["sign_convention"].startswith("positive_means_")
     summ = cal3.summary_dict()
@@ -346,13 +349,22 @@ def test_deskew_os1_scan_exact_recovery_and_zero_returns() -> None:
         dw_rm_back = dw_rm.reshape(64, n_cols, 4).transpose(1, 0, 2).reshape(-1, 4)
         np.testing.assert_allclose(dw_rm_back, deskewed_world, atol=1e-5)
 
-    # Non-10Hz (5 Hz, dt=0.20 s) trajectory: scan_duration_s=0.10 must span [-0.05s, +0.05s], NOT [-0.10s, +0.10s]
-    traj_5hz = Trajectory(timestamps=np.arange(n_poses, dtype=np.float64) * 0.2, poses=poses)
-    pts_2col = np.ones((2 * 64, 3), dtype=np.float64)
-    # Column 0 at t_mid - 0.05s -> x = 1.2 * (2 - 0.25) = 2.1, NOT 1.2 * (2 - 0.5) = 1.8!
+    # Non-10Hz (5 Hz, dt=0.20 s) constant-velocity trajectory: verify exact physical timestamps
+    poses_lin = np.stack([make_se3(np.eye(3), [1.2 * i, 0.0, 0.0]) for i in range(n_poses)], axis=0)
+    traj_5hz = Trajectory(timestamps=np.arange(n_poses, dtype=np.float64) * 0.2, poses=poses_lin)
+    pts_2col = np.zeros((2 * 64, 3), dtype=np.float64)
+    pts_2col[:, 0] = 1.0  # sensor x=1.0
+    # At scan_index=2 (t_mid=0.40s), scan_duration=0.10s -> col 0 at t=0.35s (row 1.75 -> tx=2.10), col 1 at t=0.40s (tx=2.40)
     out_5hz_100ms = deskew_os1_scan(pts_2col, traj_5hz, 2, scan_duration_s=0.10, output_frame="world")
-    out_5hz_200ms = deskew_os1_scan(pts_2col, traj_5hz, 2, scan_duration_s=0.20, output_frame="world")
-    assert not np.allclose(out_5hz_100ms, out_5hz_200ms)
+    np.testing.assert_allclose(out_5hz_100ms[0, 0], 1.0 + 2.10, atol=1e-6)
+    np.testing.assert_allclose(out_5hz_100ms[64, 0], 1.0 + 2.40, atol=1e-6)
+
+    # Endpoint extrapolation before per-column clamping: on 10 Hz traj ending at 0.20s, final scan +0.75
+    # has ts_mid=0.275s and col 0 at 0.225s > 0.20s -> ALL columns clamp to endpoint tx=2.40 (NOT pulled back!)
+    traj_short = Trajectory(timestamps=np.array([0.0, 0.1, 0.2]), poses=poses_lin[:3])
+    with pytest.warns(UserWarning, match="exceeds trajectory end"):
+        out_end = deskew_os1_scan(pts_2col, traj_short, 2, midpoint_row_offset=0.75, scan_duration_s=0.10, output_frame="world")
+    np.testing.assert_allclose(out_end[:, 0], 1.0 + 2.40, atol=1e-6)
 
     # Plain Python list and integer inputs work cleanly without AttributeError or integer truncation
     out_list = deskew_os1_scan(pts_2col.tolist(), traj, 2, output_frame="world")

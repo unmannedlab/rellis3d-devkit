@@ -45,17 +45,22 @@ def test_evaluators_and_submission_validator(tmp_path: Path) -> None:
         pr2d, gt2d, raw_gt_ids=True, raw_pred_ids=False, expected_keys=["f0"], strict=True
     )
     assert res2d["metrics"]["mIoU"] == 1.0
-    assert res2d["submittable"] is True
+    assert res2d["caller_split_complete"] is True
+    assert res2d["canonical_split_match"] is False
+    assert res2d["official_split_verified"] is False
+    assert res2d["submittable"] is False
     rep2d = build_benchmark_report("semantic_segmentation_2d", res2d, method_name="perfect")
     rp2d = write_report(rep2d, tmp_path / "seg2d.json")
-    ok, errs = validate_report(rp2d)
+    ok, errs = validate_report(rp2d, require_submittable=False)
     assert ok and not errs
+    ok_sub, errs_sub = validate_report(rp2d, require_submittable=True)
+    assert not ok_sub and any("canonical_split_match" in e for e in errs_sub)
 
     # Without official expected_keys/manifest, report is NOT submittable
     res2d_local = evaluate_segmentation_dirs(pr2d, gt2d, raw_gt_ids=True, raw_pred_ids=False, strict=True)
     assert res2d_local["submittable"] is False
 
-    # 2. 3D LiDAR semantic segmentation evaluator
+    # 2. 3D LiDAR semantic segmentation evaluator (caller keys are complete, not canonical official split)
     gt3d = tmp_path / "gt3d"
     pr3d = tmp_path / "pr3d"
     gt3d.mkdir()
@@ -65,7 +70,9 @@ def test_evaluators_and_submission_validator(tmp_path: Path) -> None:
     lbl.tofile(pr3d / "000000.label")
     res3d = evaluate_lidar_segmentation_dirs(pr3d, gt3d, expected_keys=["000000"], strict=True)
     assert res3d["metrics"]["mIoU"] == 1.0
-    assert res3d["submittable"] is True
+    assert res3d["caller_split_complete"] is True
+    assert res3d["canonical_split_match"] is False
+    assert res3d["submittable"] is False
 
     # 3. 16-bit mm PNG depth evaluator
     gtd = tmp_path / "gtd"

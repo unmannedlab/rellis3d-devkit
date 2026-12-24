@@ -4,7 +4,7 @@ hf_resolve_base: "https://huggingface.co/buckets/maskjp/RELLIS3D/resolve"
 
 # Dataset-wide audited properties (00000-00004):
 # - Ouster OS1-64 .bin clouds store 131,072 points in azimuth-major (2048, 64) col_major layout.
-# - Empirical LiDAR scan-to-scan alignment improves at ~+0.6-0.75 row (+col_major deskewing),
+# - Empirical LiDAR scan-to-scan alignment improves at ~+0.50-0.75 row (+col_major deskewing),
 #   while Basler camera epipolar geometry minimizes at 0.00 to -0.25 row.
 # - Rear corridor (2.25 < x < 4.0 m, |y| < 1.2 m, |z| < 0.65 m, +X rear) transitions from
 #   100% void (<3.00 m) to 93.2%-99.8% person (3.00-3.50 m) across all 5 sequences.

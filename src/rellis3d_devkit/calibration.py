@@ -119,7 +119,8 @@ class Calibration:
     def __init__(self, data: dict[str, Any], *, sequence: str | None = None) -> None:
         self.version: str = str(data.get("version", "2026-12-22"))
         self.anchor: str = str(data.get("anchor", "os1_lidar"))
-        self.sequence: str | None = sequence
+        seq_canonical: str | None = get_sequence(sequence).name if sequence is not None else None
+        self.sequence: str | None = seq_canonical
         self.notes: str = str(data.get("notes", ""))
 
         raw_tfs: dict[str, np.ndarray] = {
@@ -132,7 +133,12 @@ class Calibration:
         self.imu_time_offsets_ms: dict[str, float] = {
             k: float(v) for k, v in imu_meta.items() if isinstance(v, (int, float))
         }
-        diag_raw = imu_meta.get("per_sequence_timing_diagnostics_ms", {})
+        diag_path = REGISTRY_DIR / "timing_diagnostics.yaml"
+        diag_raw = (
+            yaml.safe_load(diag_path.read_text(encoding="utf-8"))
+            if diag_path.is_file()
+            else imu_meta.get("per_sequence_timing_diagnostics_ms", {})
+        )
         diag_seqs = diag_raw.get("sequences", {}) if isinstance(diag_raw, dict) else {}
         self.timing_diagnostics_meta: dict[str, Any] = {
             "sign_convention": str(diag_raw.get("sign_convention", "")),
@@ -144,12 +150,12 @@ class Calibration:
             if isinstance(sv, dict)
         }
         self.sequence_timing_diagnostics_ms: dict[str, float] | None = (
-            dict(self.all_sequence_timing_diagnostics_ms[sequence])
-            if sequence is not None and sequence in self.all_sequence_timing_diagnostics_ms
+            dict(self.all_sequence_timing_diagnostics_ms[seq_canonical])
+            if seq_canonical is not None and seq_canonical in self.all_sequence_timing_diagnostics_ms
             else None
         )
-        if sequence is not None and "vectornav_imu" in raw_tfs:
-            day_group = get_sequence(sequence).imu_day_group
+        if seq_canonical is not None and "vectornav_imu" in raw_tfs:
+            day_group = get_sequence(seq_canonical).imu_day_group
             yaw_map = imu_meta.get("vn300_day_yaw_shift_deg", {})
             yaw_deg = float(yaw_map.get(day_group, 0.0))
             if abs(yaw_deg) > 1e-6:

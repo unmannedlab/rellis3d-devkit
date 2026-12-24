@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
@@ -91,17 +92,24 @@ def _collect_masks_rel(directory: Path) -> dict[str, Path]:
     return out
 
 
-CANONICAL_IMAGE_SPLITS: dict[str, int] = {
-    "train.lst": 3302,
-    "val.lst": 983,
-    "test.lst": 1672,
+# Canonical official RELLIS-3D split manifests: filename -> (entry_count, sha256 of sorted normalized keys).
+CANONICAL_IMAGE_SPLITS: dict[str, tuple[int, str]] = {
+    "train.lst": (3302, "00848eb79f8d8e84c1f6eb3114f907bf595455602c234df952331726a6ca9110"),
+    "val.lst": (983, "53297005268f01038414de327ba75cd33ec428e6990b5b358a8fb43aa81a491a"),
+    "test.lst": (1672, "1d371732ee36c03229fe988ebe64a9ea2a672c43d00191e6cccdf752b46c11a9"),
 }
 
-CANONICAL_LIDAR_SPLITS: dict[str, int] = {
-    "pt_train.lst": 7800,
-    "pt_val.lst": 2413,
-    "pt_test.lst": 3343,
+CANONICAL_LIDAR_SPLITS: dict[str, tuple[int, str]] = {
+    "pt_train.lst": (7800, "4c479bef67d0357d149e031a4b2d0d523d5eff8a546b2b630c6e2dd041a0535c"),
+    "pt_val.lst": (2413, "be3b875cc6da09b7d34271db6d81a1d427eb1a1e56a4d1af44d14b4c9eb297b9"),
+    "pt_test.lst": (3343, "aa5a2cb4e5f84bf360a78aa2f5e45238f648eaa7596572e527a5b85499094a7b"),
 }
+
+
+def compute_keyset_sha256(keys: Iterable[str]) -> str:
+    """Compute canonical SHA-256 digest of a sorted normalized manifest key set."""
+    norm = sorted({Path(k).with_suffix("").as_posix() for k in keys})
+    return hashlib.sha256("\n".join(norm).encode("utf-8")).hexdigest()
 
 
 def classify_split_source(
@@ -109,18 +117,32 @@ def classify_split_source(
     split_manifest: str | Path | None,
     expected_keys: Iterable[str] | None,
     resolved_keys: set[str] | None,
-    canonical_splits: dict[str, int],
-) -> tuple[str, str | None, bool]:
-    """Distinguish canonical official RELLIS-3D split manifests from custom manifests or caller key lists."""
+    canonical_splits: dict[str, tuple[int, str]],
+) -> tuple[str, str | None, bool, str | None]:
+    """Distinguish canonical official RELLIS-3D split manifests (verified by exact key-set SHA-256)
+    from custom manifests or caller key lists.
+    """
+    keyset_sha = compute_keyset_sha256(resolved_keys) if resolved_keys else None
     if split_manifest is not None:
         name = Path(split_manifest).name
-        expected_n = canonical_splits.get(name)
-        if expected_n is not None and resolved_keys is not None and len(resolved_keys) == expected_n:
-            return "canonical_official_manifest", name, True
-        return "custom_manifest", None, False
+        spec = canonical_splits.get(name)
+        if spec is not None and resolved_keys is not None:
+            exp_n, exp_sha = spec
+            if len(resolved_keys) == exp_n and keyset_sha == exp_sha:
+                return "canonical_official_manifest", name, True, keyset_sha
+        # Also allow matching by exact key-set digest even if manifest file was renamed
+        if resolved_keys is not None:
+            for cname, (exp_n, exp_sha) in canonical_splits.items():
+                if len(resolved_keys) == exp_n and keyset_sha == exp_sha:
+                    return "canonical_official_manifest", cname, True, keyset_sha
+        return "custom_manifest", None, False, keyset_sha
     if expected_keys is not None:
-        return "caller_expected_keys", None, False
-    return "none", None, False
+        if resolved_keys is not None:
+            for cname, (exp_n, exp_sha) in canonical_splits.items():
+                if len(resolved_keys) == exp_n and keyset_sha == exp_sha:
+                    return "canonical_official_keyset", cname, True, keyset_sha
+        return "caller_expected_keys", None, False, keyset_sha
+    return "none", None, False, None
 
 
 def load_manifest_keys(manifest_path: str | Path) -> set[str]:
@@ -219,27 +241,33 @@ def evaluate_segmentation_dirs(
 
     metrics = cm.summary(ont.class_names)
     trav_metrics = cm_trav.summary(trav_names)
-    split_source, canonical_name, canonical_match = classify_split_source(
+    split_source, canonical_name, canonical_match, keyset_sha = classify_split_source(
         split_manifest=split_manifest,
         expected_keys=expected_keys,
         resolved_keys=official_keys,
         canonical_splits=CANONICAL_IMAGE_SPLITS,
     )
-    official_verified = bool(
+    caller_split_complete = bool(
         official_keys is not None
         and len(missing) == 0
         and len(extra) == 0
         and evaluated == len(official_keys)
     )
+    official_verified = bool(canonical_match and caller_split_complete)
     submittable = bool(
-        strict and official_verified and metrics["total_evaluated_pixels"] > 0 and metrics["invalid_prediction_pixels"] == 0
+        strict
+        and official_verified
+        and metrics["total_evaluated_pixels"] > 0
+        and metrics["invalid_prediction_pixels"] == 0
     )
     return {
         "task": "semantic_segmentation_2d",
         "strict": bool(strict),
         "split_verification_source": split_source,
+        "split_keyset_sha256": keyset_sha,
         "canonical_split_name": canonical_name,
         "canonical_split_match": canonical_match,
+        "caller_split_complete": caller_split_complete,
         "official_split_verified": official_verified,
         "submittable": submittable,
         "num_gt_frames": len(target_keys),

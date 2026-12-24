@@ -169,9 +169,11 @@ def rear_comoving_cluster_mask(
     exhibit a sharp ``3.00 m`` label transition from 100% ``void`` (``2.25-3.00 m``) to
     ``93.2%-99.8%`` ``person`` (``3.00-3.50 m``).
 
-    Pass ``x_max=None`` only if you explicitly want the unbounded rear corridor (which also
-    includes distant static terrain beyond ``4 m``). Returns a boolean mask without dropping any
-    measured points so clearance/all-ray benchmarks remain unaltered.
+    Pass ``x_max=None`` only if you explicitly want the unbounded rear corridor (which adds
+    ~5.01M returns beyond 4 m across all 5 sequences: ~3.54M ``person``-labeled and ~1.47M
+    other/terrain returns; bounding at ``x_max=4.0`` trades away distant ``person`` returns
+    to avoid mixing distant terrain into near-field diagnostics). Returns a boolean mask
+    without dropping any measured points so clearance/all-ray benchmarks remain unaltered.
     """
     pts = np.asarray(points_os1, dtype=np.float64)
     if pts.ndim != 2 or pts.shape[1] < 3:
@@ -219,7 +221,7 @@ def deskew_os1_scan(
         Nominal integer pose row index ``i`` corresponding to the scan.
     midpoint_row_offset : float, default 0.0
         Fractional row shift applied to the scan midpoint relative to ``scan_index``
-        (e.g., ``0.0`` baseline or ``+0.75`` corresponding to the empirical ~0.6-0.75 row
+        (e.g., ``0.0`` baseline or ``+0.75`` corresponding to the empirical ~0.50-0.75 row
         LiDAR scan-to-scan alignment optimum observed across ``00000``-``00004``, where
         recorded forward points trail camera headers by ~68-92 ms).
     scan_duration_s : float, default 0.10
@@ -278,20 +280,34 @@ def deskew_os1_scan(
 
     zero_mask = (pts[:, 0] == 0.0) & (pts[:, 1] == 0.0) & (pts[:, 2] == 0.0)
 
-    # Resolve midpoint timestamp at fractional row (scan_index + midpoint_row_offset), then add
-    # physical column offsets in seconds so scan_duration_s is honored for any pose rate.
+    # Resolve physical midpoint timestamp at fractional row (scan_index + midpoint_row_offset).
+    # For out-of-range mid_row, extrapolate linearly from the endpoint step so column timestamps
+    # retain their true physical ordering before per-column endpoint clamping in interpolate().
     row_grid = np.arange(n_poses, dtype=np.float64)
     ts_arr = np.asarray(trajectory.timestamps, dtype=np.float64)  # type: ignore[attr-defined]
     mid_row = float(scan_i) + float(midpoint_row_offset)
-    if mid_row < 0.0 or mid_row > float(n_poses - 1):
+    if mid_row < 0.0:
         if boundary_mode == "raise":
             raise ValueError(f"Midpoint row {mid_row} exceeds trajectory row bounds [0, {n_poses - 1}].")
+        dt_start = float(ts_arr[1] - ts_arr[0]) if n_poses > 1 else float(scan_duration_s)
+        ts_mid = float(ts_arr[0]) + mid_row * dt_start
         warnings.warn(
-            f"deskew_os1_scan: midpoint row {mid_row:.2f} clamped to trajectory bounds [0, {n_poses - 1}].",
+            f"deskew_os1_scan: midpoint row {mid_row:.2f} precedes trajectory start; endpoint columns will be clamped.",
             UserWarning,
             stacklevel=2,
         )
-    ts_mid = float(np.interp(mid_row, row_grid, ts_arr))
+    elif mid_row > float(n_poses - 1):
+        if boundary_mode == "raise":
+            raise ValueError(f"Midpoint row {mid_row} exceeds trajectory row bounds [0, {n_poses - 1}].")
+        dt_end = float(ts_arr[-1] - ts_arr[-2]) if n_poses > 1 else float(scan_duration_s)
+        ts_mid = float(ts_arr[-1]) + (mid_row - float(n_poses - 1)) * dt_end
+        warnings.warn(
+            f"deskew_os1_scan: midpoint row {mid_row:.2f} exceeds trajectory end; endpoint columns will be clamped.",
+            UserWarning,
+            stacklevel=2,
+        )
+    else:
+        ts_mid = float(np.interp(mid_row, row_grid, ts_arr))
     ts_query = ts_mid + (t_col - 0.5 * float(scan_duration_s))
 
     t_min, t_max = float(ts_arr[0]), float(ts_arr[-1])

@@ -1,0 +1,50 @@
+# Per-sequence empirical timing diagnostics from the all-5-sequence RELLIS-3D ROS 1 bag audit.
+# Stored separately from calib_20261222.yaml so the confirmed 2026-12-22 calibration YAML SHA-256
+# remains stable for existing local installations.
+version: "2026-12-23"
+sign_convention: "positive_means_pose_fits_later_gyro_rates_than_camera_header"
+grid_step_ms: 5.0
+notes: >-
+  Ouster_header - Basler_camera_header varies across sequences (17.25-41.81 ms) with start phase.
+  First-half selected and second-half holdout-best IMU gyro lags are both reported on a 5 ms grid.
+sequences:
+  "00000":
+    os1_header_minus_cam_ms: 17.25
+    os1_imu_selected_ms: -5.0
+    os1_imu_holdout_best_ms: -10.0
+    vectornav_imu_selected_ms: 5.0
+    vectornav_imu_holdout_best_ms: 0.0
+    warthog_imu_selected_ms: 20.0
+    warthog_imu_holdout_best_ms: 15.0
+  "00001":
+    os1_header_minus_cam_ms: 41.81
+    os1_imu_selected_ms: 20.0
+    os1_imu_holdout_best_ms: 20.0
+    vectornav_imu_selected_ms: 35.0
+    vectornav_imu_holdout_best_ms: 30.0
+    warthog_imu_selected_ms: 50.0
+    warthog_imu_holdout_best_ms: 50.0
+  "00002":
+    os1_header_minus_cam_ms: 40.09
+    os1_imu_selected_ms: 25.0
+    os1_imu_holdout_best_ms: 15.0
+    vectornav_imu_selected_ms: 35.0
+    vectornav_imu_holdout_best_ms: 25.0
+    warthog_imu_selected_ms: 50.0
+    warthog_imu_holdout_best_ms: 45.0
+  "00003":
+    os1_header_minus_cam_ms: 34.24
+    os1_imu_selected_ms: 15.0
+    os1_imu_holdout_best_ms: 10.0
+    vectornav_imu_selected_ms: 25.0
+    vectornav_imu_holdout_best_ms: 25.0
+    warthog_imu_selected_ms: 40.0
+    warthog_imu_holdout_best_ms: 40.0
+  "00004":
+    os1_header_minus_cam_ms: 23.39
+    os1_imu_selected_ms: 5.0
+    os1_imu_holdout_best_ms: 5.0
+    vectornav_imu_selected_ms: 15.0
+    vectornav_imu_holdout_best_ms: 15.0
+    warthog_imu_selected_ms: 30.0
+    warthog_imu_holdout_best_ms: 30.0

@@ -191,6 +191,8 @@ def validate_report(
                 errors.append("missing_predictions and extra_predictions must both be 0.")
             if results.get("official_split_verified") is not True:
                 errors.append("official_split_verified must be True for official submission.")
+            if results.get("canonical_split_match") is not True:
+                errors.append("canonical_split_match must be True for official 2D submission.")
 
     elif task == "semantic_segmentation_3d":
         m = results.get("metrics")
@@ -213,6 +215,10 @@ def validate_report(
                 errors.append("missing_predictions and extra_predictions must both be 0.")
             if results.get("official_split_verified") is not True:
                 errors.append("official_split_verified must be True for official submission.")
+            if results.get("canonical_split_match") is not True:
+                errors.append("canonical_split_match must be True for official 3D submission.")
+            if results.get("ghost_scans_unfiltered"):
+                errors.append("Unfiltered startup ghost scans present; supply --points-dir for official 3D submission.")
 
     elif task == "depth_estimation":
         m = results.get("metrics")
