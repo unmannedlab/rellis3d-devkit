@@ -750,7 +750,7 @@ def test_round3_submission_certification_and_audit_integrity(
         method_name="forged2d_cnt",
     )
     ok_fc, errs_fc = validate_report(write_report(forged_2d_cnt, tmp_path / "forged2d_cnt.json"), require_submittable=True)
-    assert not ok_fc and any("canonical test.lst count 1672" in e for e in errs_fc)
+    assert not ok_fc and any("canonical integer test.lst count 1672" in e for e in errs_fc)
 
     # M1: Omitted / explicit JSON null / non-boolean legacy_submittable rejected on official 3D report
     for leg_kw in ({}, {"legacy_submittable": None}, {"legacy_submittable": 1}, {"legacy_submittable": "false"}, {"legacy_submittable": True}):
@@ -888,6 +888,43 @@ def test_round3_submission_certification_and_audit_integrity(
     )
     ok_hg, errs_hg = validate_report(huge_p, require_submittable=True)
     assert not ok_hg and any("exceeds maximum Basler frame pixel bound" in e for e in errs_hg)
+
+    # Float frame count 1672.0 rejected; isolated 94.9991% vs exact 95.0% drift rejected; 1000-deep JSON never recurses!
+    float_frames = build_benchmark_report(
+        "depth_estimation",
+        {
+            "task": "depth_estimation",
+            "strict": True,
+            "submittable": True,
+            "official_split_verified": True,
+            "canonical_split_match": True,
+            "caller_split_complete": True,
+            "coverage_ok": True,
+            "canonical_split_name": "test.lst",
+            "split_keyset_sha256": CANONICAL_DEPTH_SPLITS["test.lst"][1],
+            "num_gt_frames": 1672.0,
+            "num_evaluated_frames": 1672.0,
+            "missing_predictions": 0,
+            "extra_predictions": 0,
+            "min_depth_m": 1.5,
+            "max_depth_m": 40.0,
+            "min_coverage_pct_required": 95.0,
+            "coverage_pct": 94.9991,
+            "total_gt_pixels": 200_000,
+            "total_valid_pixels": 190_000,
+            "metrics": {"n": 190_000, "mae_m": 0.1, "rmse_m": 0.2},
+        },
+        method_name="float_frames",
+    )
+    ok_ff, errs_ff = validate_report(write_report(float_frames, tmp_path / "float_frames.json"), require_submittable=True)
+    assert not ok_ff
+    assert any("num_evaluated_frames" in e for e in errs_ff)
+    assert any("inconsistent with pixel counts" in e for e in errs_ff)
+
+    deep_p = tmp_path / "deep_1000.json"
+    deep_p.write_text('{"task": "depth_estimation", "nested": ' + "[" * 1000 + "0" + "]" * 1000 + "}", encoding="utf-8")
+    ok_dp, errs_dp = validate_report(deep_p, require_submittable=False)
+    assert not ok_dp and errs_dp
 
     # Malformed list task returns (False, errors) instead of crashing with TypeError
     bad_task_p = tmp_path / "bad_task.json"

@@ -56,17 +56,21 @@ def _is_int(val: Any) -> bool:
 
 
 def _check_finite_recursive(obj: Any, path: str, errors: list[str]) -> None:
-    if isinstance(obj, bool):
-        return
-    if isinstance(obj, float):
-        if not math.isfinite(obj):
-            errors.append(f"Non-finite float at '{path}': {obj}")
-    elif isinstance(obj, dict):
-        for k, v in obj.items():
-            _check_finite_recursive(v, f"{path}.{k}", errors)
-    elif isinstance(obj, list):
-        for i, v in enumerate(obj):
-            _check_finite_recursive(v, f"{path}[{i}]", errors)
+    """Iteratively verify all floats in a decoded JSON structure are finite (never hits RecursionError)."""
+    stack: list[tuple[Any, str]] = [(obj, path)]
+    while stack:
+        cur, p = stack.pop()
+        if isinstance(cur, bool):
+            continue
+        if isinstance(cur, float):
+            if not math.isfinite(cur):
+                errors.append(f"Non-finite float at '{p}': {cur}")
+        elif isinstance(cur, dict):
+            for k, v in cur.items():
+                stack.append((v, f"{p}.{k}"))
+        elif isinstance(cur, list):
+            for i, v in enumerate(cur):
+                stack.append((v, f"{p}[{i}]"))
 
 
 def build_benchmark_report(
@@ -160,13 +164,13 @@ def _validate_canonical_split_fields(
         return
 
     exp_count, _exp_sha = matched_spec
-    if results.get(count_gt_key) != exp_count:
+    if not _is_int(results.get(count_gt_key)) or results.get(count_gt_key) != exp_count:
         errors.append(
-            f"{count_gt_key}={results.get(count_gt_key)!r} != canonical {cname} count {exp_count}."
+            f"{count_gt_key}={results.get(count_gt_key)!r} != canonical integer {cname} count {exp_count}."
         )
-    if results.get(count_eval_key) != exp_count:
+    if not _is_int(results.get(count_eval_key)) or results.get(count_eval_key) != exp_count:
         errors.append(
-            f"{count_eval_key}={results.get(count_eval_key)!r} != canonical {cname} count {exp_count}."
+            f"{count_eval_key}={results.get(count_eval_key)!r} != canonical integer {cname} count {exp_count}."
         )
 
 
@@ -310,6 +314,9 @@ def validate_report(
                     errors.append(f"metrics.{k} must be finite >= 0, got {m.get(k)!r}")
             if not _is_int(m.get("n")) or m["n"] <= 0:
                 errors.append(f"metrics.n must be integer > 0, got {m.get('n')!r}")
+        for k in ("num_gt_frames", "num_evaluated_frames"):
+            if not _is_int(results.get(k)) or results[k] <= 0:
+                errors.append(f"'{k}' must be integer > 0, got {results.get(k)!r}")
         cov = results.get("coverage_pct")
         if not _is_number(cov) or not (0.0 <= float(cov) <= 100.0):
             errors.append(f"coverage_pct out of [0, 100]: {cov!r}")
