@@ -92,7 +92,7 @@ def _collect_masks_rel(directory: Path) -> dict[str, Path]:
     return out
 
 
-# Canonical official RELLIS-3D split manifests: filename -> (entry_count, sha256 of sorted normalized keys).
+# Canonical official RELLIS-3D split manifests: filename -> (entry_count, sha256 of sorted normalized label keys).
 CANONICAL_IMAGE_SPLITS: dict[str, tuple[int, str]] = {
     "train.lst": (3302, "00848eb79f8d8e84c1f6eb3114f907bf595455602c234df952331726a6ca9110"),
     "val.lst": (983, "53297005268f01038414de327ba75cd33ec428e6990b5b358a8fb43aa81a491a"),
@@ -105,11 +105,81 @@ CANONICAL_LIDAR_SPLITS: dict[str, tuple[int, str]] = {
     "pt_test.lst": (3343, "aa5a2cb4e5f84bf360a78aa2f5e45238f648eaa7596572e527a5b85499094a7b"),
 }
 
+# Canonical Basler RGB-D depth splits (same official frames with pylon_camera_node_depth folder).
+CANONICAL_DEPTH_SPLITS: dict[str, tuple[int, str]] = {
+    "train.lst": (3302, "28b09d892bc7eccda5699f8390cd16ebd725744ebe0876f6d1b956b68e060557"),
+    "val.lst": (983, "99ab1662af502ad75435e7e55bf0fe691aa227184fa7d85f3e71d2b343509b06"),
+    "test.lst": (1672, "6cce29e7657d75f58f04b85a19aa74bd5d8b9e10fbdc3de9dba93cc76ef88b88"),
+}
+
+# Canonical (input_key, label_key) pair SHA-256 digests (`<in_key>\t<lbl_key>`) for full manifest integrity.
+CANONICAL_IMAGE_SPLIT_PAIRS: dict[str, tuple[int, str]] = {
+    "train.lst": (3302, "78ac5393abe00c13e14e946661cf6e33a9d4f007a47073b8411518ab12a92697"),
+    "val.lst": (983, "e50c0cebed581bcdb20849d70797a22c0d50e8ff6769b67385c53d4746a6fff5"),
+    "test.lst": (1672, "e141efe3267b0ec2f5d55ee316530e0681bde3369a9ebb7dc22d5d1eaa259206"),
+}
+
+CANONICAL_LIDAR_SPLIT_PAIRS: dict[str, tuple[int, str]] = {
+    "pt_train.lst": (7800, "2a73269edf9d8126262182d967aca9968758ac6291689b6b0b6528d62ce07571"),
+    "pt_val.lst": (2413, "6c3b90161955292b863470bf6dcbcab8790d4b8514f9726af93d2eab9f2864e3"),
+    "pt_test.lst": (3343, "e4ed86f31b0f40c771fa937ce5c6e270e1446b6ffbcecf5402443da5d78257f2"),
+}
+
+_KNOWN_MANIFEST_SUFFIXES: frozenset[str] = frozenset(
+    {".png", ".jpg", ".jpeg", ".tif", ".tiff", ".label", ".bin"}
+)
+
+
+def normalize_manifest_key(token: str) -> str:
+    """Normalize a raw manifest path token into a logical relative key, stripping at most ONE known file suffix.
+
+    Unlike chained ``Path.with_suffix("")`` calls, a dotted token such as ``000000.alt.label``
+    becomes ``000000.alt`` and will never collapse onto ``000000``.
+    """
+    raw = str(token).strip().replace("\\", "/")
+    while raw.startswith("./"):
+        raw = raw[2:]
+    p = Path(raw)
+    if p.suffix.lower() in _KNOWN_MANIFEST_SUFFIXES:
+        raw = raw[: -len(p.suffix)]
+    return raw
+
 
 def compute_keyset_sha256(keys: Iterable[str]) -> str:
-    """Compute canonical SHA-256 digest of a sorted normalized manifest key set."""
-    norm = sorted({Path(k).with_suffix("").as_posix() for k in keys})
+    """Compute canonical SHA-256 digest of already-normalized logical keys without stripping further suffixes."""
+    norm = sorted({str(k).strip().replace("\\", "/") for k in keys})
     return hashlib.sha256("\n".join(norm).encode("utf-8")).hexdigest()
+
+
+def load_manifest_pairs(manifest_path: str | Path) -> tuple[set[str], set[str], list[tuple[str, str]]]:
+    """Load and validate ``(input_key, label_key)`` pairs from a RELLIS `.lst` split manifest.
+
+    Rejects empty manifests, malformed lines, duplicate input keys, or duplicate label keys.
+    """
+    in_keys: set[str] = set()
+    lbl_keys: set[str] = set()
+    pairs: list[tuple[str, str]] = []
+    for lineno, line in enumerate(Path(manifest_path).read_text(encoding="utf-8").splitlines(), start=1):
+        s = line.strip()
+        if not s or s.startswith("#"):
+            continue
+        parts = s.split()
+        if len(parts) != 2:
+            raise ValueError(
+                f"Expected 2 whitespace-separated tokens on line {lineno} of {manifest_path}, got {len(parts)}."
+            )
+        ik = normalize_manifest_key(parts[0])
+        lk = normalize_manifest_key(parts[1])
+        if ik in in_keys:
+            raise ValueError(f"Duplicate input key '{ik}' in manifest {manifest_path}")
+        if lk in lbl_keys:
+            raise ValueError(f"Duplicate label key '{lk}' in manifest {manifest_path}")
+        in_keys.add(ik)
+        lbl_keys.add(lk)
+        pairs.append((ik, lk))
+    if not pairs:
+        raise ValueError(f"Manifest {manifest_path} contains no keys.")
+    return in_keys, lbl_keys, pairs
 
 
 def classify_split_source(
@@ -153,7 +223,7 @@ def load_manifest_keys(manifest_path: str | Path) -> set[str]:
         if not s or s.startswith("#"):
             continue
         tok = s.split()[-1] if len(s.split()) >= 2 else s.split()[0]
-        k = Path(tok).with_suffix("").as_posix()
+        k = normalize_manifest_key(tok)
         if k in keys:
             raise ValueError(f"Duplicate key '{k}' in manifest {manifest_path}")
         keys.add(k)
@@ -187,7 +257,7 @@ def evaluate_segmentation_dirs(
     if split_manifest is not None:
         official_keys = load_manifest_keys(split_manifest)
     elif expected_keys is not None:
-        official_keys = {Path(k).with_suffix("").as_posix() for k in expected_keys}
+        official_keys = {normalize_manifest_key(k) for k in expected_keys}
 
     if official_keys is not None:
         missing_gt = sorted(official_keys - set(gt_map.keys()))

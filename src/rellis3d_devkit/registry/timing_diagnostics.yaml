@@ -2,10 +2,13 @@
 # Stored separately from calib_20261222.yaml so the confirmed 2026-12-22 calibration YAML SHA-256
 # remains stable for existing local installations.
 version: "2026-12-23"
-sign_convention: "positive_means_pose_fits_later_gyro_rates_than_camera_header"
+timestamp_reference: "exported_basler_filename_timestamp_ms"
+sign_convention: "positive_means_pose_fits_later_gyro_rates_than_exported_basler_filename_timestamp"
 grid_step_ms: 5.0
 notes: >-
-  Ouster_header - Basler_camera_header varies across sequences (17.25-41.81 ms) with start phase.
+  Ouster_header - exported_Basler_filename_ts varies across sequences (17.25-41.81 ms) with start phase.
+  Exported Basler filename timestamps (millisecond precision) differ from nearest ROS
+  /pylon_camera_node/image_raw header timestamps by 0.46-0.87 ms median abs across 00000-00004.
   First-half selected and second-half holdout-best IMU gyro lags are both reported on a 5 ms grid.
 sequences:
   "00000":

@@ -385,9 +385,9 @@ def test_kitti_cam0_poses_ply_strict_depth_int32_and_strict_split(tmp_path: Path
 
 def test_lidar_3d_eval_ghost_zero_returns_and_canonical_split_flags(tmp_path: Path) -> None:
     from rellis3d_devkit.eval.segmentation import (
-        CANONICAL_LIDAR_SPLITS,
         classify_split_source,
         compute_keyset_sha256,
+        load_manifest_keys,
     )
 
     ghost_keys = ["00000/000000", "00002/000000", "00002/000001", "00003/000000"]
@@ -455,21 +455,270 @@ def test_lidar_3d_eval_ghost_zero_returns_and_canonical_split_flags(tmp_path: Pa
     res_vel = evaluate_lidar_segmentation_dirs(vel_root, vel_root, strict=True)
     assert res_vel["ghost_scans_unfiltered"] == []
 
-    # 5. Canonical SHA-256 verification rejects 1-key-swapped manifest with identical count
-    fake_keys = {f"00000/os1_cloud_node_semantickitti_label_id/{i:06d}" for i in range(3343)}
-    src, cname, cmatch, _sha = classify_split_source(
-        split_manifest=Path("pt_test.lst"),
-        expected_keys=None,
-        resolved_keys=fake_keys,
-        canonical_splits=CANONICAL_LIDAR_SPLITS,
+    # 5. Canonical SHA-256 verification: independent sha256sum digest, true 1-key swap, and dotted-key (H3) attack
+
+    # Independently computed via GNU sha256sum of the 2 sorted logical keys:
+    #   00000/os1_cloud_node_semantickitti_label_id/000000
+    #   00000/os1_cloud_node_semantickitti_label_id/000001
+    indep_sha = "3f2e35b8641601a6b10510fc14218b46e0e41ddca13397dac710e9eb938ebdbf"
+    canon_tbl = {"mini_test.lst": (2, indep_sha)}
+
+    m_ok = tmp_path / "mini_test.lst"
+    m_ok.write_text(
+        "00000/os1_cloud_node_kitti_bin/000000.bin 00000/os1_cloud_node_semantickitti_label_id/000000.label\n"
+        "00000/os1_cloud_node_kitti_bin/000001.bin 00000/os1_cloud_node_semantickitti_label_id/000001.label\n",
+        encoding="utf-8",
     )
-    assert src == "custom_manifest" and cname is None and cmatch is False
-    # Exact digest match succeeds
-    synthetic_canon = {"mini.lst": (2, compute_keyset_sha256(["a/0", "a/1"]))}
-    src2, cname2, cmatch2, _ = classify_split_source(
-        split_manifest=Path("mini.lst"),
-        expected_keys=None,
-        resolved_keys={"a/0", "a/1"},
-        canonical_splits=synthetic_canon,
+    keys_ok = load_manifest_keys(m_ok)
+    assert compute_keyset_sha256(keys_ok) == indep_sha
+    src_ok, cname_ok, cmatch_ok, _ = classify_split_source(
+        split_manifest=m_ok, expected_keys=None, resolved_keys=keys_ok, canonical_splits=canon_tbl
     )
-    assert src2 == "canonical_official_manifest" and cname2 == "mini.lst" and cmatch2 is True
+    assert src_ok == "canonical_official_manifest" and cname_ok == "mini_test.lst" and cmatch_ok is True
+
+    # True 1-key swap (000000 -> 000009, exact same count=2) MUST be rejected
+    m_swap = tmp_path / "mini_swap.lst"
+    m_swap.write_text(
+        "00000/os1_cloud_node_kitti_bin/000009.bin 00000/os1_cloud_node_semantickitti_label_id/000009.label\n"
+        "00000/os1_cloud_node_kitti_bin/000001.bin 00000/os1_cloud_node_semantickitti_label_id/000001.label\n",
+        encoding="utf-8",
+    )
+    src_sw, cname_sw, cmatch_sw, _ = classify_split_source(
+        split_manifest=m_swap,
+        expected_keys=None,
+        resolved_keys=load_manifest_keys(m_swap),
+        canonical_splits=canon_tbl,
+    )
+    assert src_sw == "custom_manifest" and cname_sw is None and cmatch_sw is False
+
+    # Dotted-key double-suffix attack (000000.label -> 000000.alt.label) MUST NOT collapse to 000000!
+    m_dot = tmp_path / "mini_dot.lst"
+    m_dot.write_text(
+        "00000/os1_cloud_node_kitti_bin/000000.bin 00000/os1_cloud_node_semantickitti_label_id/000000.alt.label\n"
+        "00000/os1_cloud_node_kitti_bin/000001.bin 00000/os1_cloud_node_semantickitti_label_id/000001.label\n",
+        encoding="utf-8",
+    )
+    keys_dot = load_manifest_keys(m_dot)
+    assert "00000/os1_cloud_node_semantickitti_label_id/000000.alt" in keys_dot
+    src_dot, cname_dot, cmatch_dot, _ = classify_split_source(
+        split_manifest=m_dot, expected_keys=None, resolved_keys=keys_dot, canonical_splits=canon_tbl
+    )
+    assert src_dot == "custom_manifest" and cname_dot is None and cmatch_dot is False
+
+    # 6. Sensor-token boundary (development/ is NOT Velodyne) + ambiguous flat+nested cloud raises ValueError
+    dev_root = tmp_path / "dev_test"
+    (dev_root / "development" / "00000").mkdir(parents=True)
+    np.array([17, 3], dtype="<u4").tofile(dev_root / "development" / "00000" / "000000.label")
+    res_dev = evaluate_lidar_segmentation_dirs(dev_root, dev_root, strict=True)
+    assert res_dev["ghost_scans_unfiltered"] == ["development/00000/000000"]
+
+    amb_pts = tmp_path / "amb_pts"
+    amb_lbl = tmp_path / "amb_lbl"
+    (amb_pts / "00000").mkdir(parents=True)
+    (amb_pts / "00000" / "vel_cloud_node_kitti_bin").mkdir(parents=True)
+    (amb_lbl / "00000").mkdir(parents=True)
+    np.ones((2, 4), dtype="<f4").tofile(amb_pts / "00000" / "000000.bin")
+    np.ones((2, 4), dtype="<f4").tofile(amb_pts / "00000" / "vel_cloud_node_kitti_bin" / "000000.bin")
+    np.array([3, 3], dtype="<u4").tofile(amb_lbl / "00000" / "000000.label")
+    with pytest.raises(ValueError, match="Ambiguous point clouds"):
+        evaluate_lidar_segmentation_dirs(amb_lbl, amb_lbl, points_dir=amb_pts, strict=True)
+
+
+def test_round3_submission_certification_and_audit_integrity(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import yaml
+
+    from rellis3d_devkit import run_dataset_audit
+    from rellis3d_devkit.eval import (
+        build_benchmark_report,
+        lidar_seg,
+        segmentation,
+        submission,
+        write_report,
+    )
+    from rellis3d_devkit.eval.segmentation import (
+        CANONICAL_IMAGE_SPLITS,
+        CANONICAL_LIDAR_SPLITS,
+        load_manifest_pairs,
+    )
+    from rellis3d_devkit.registry import REGISTRY_DIR
+
+    # 1. H1: Zero-ghost canonical split (like pt_val.lst) keeps submittable and legacy_submittable strictly exclusive!
+    # Independent sha256sum of 00000/os1_cloud_node_semantickitti_label_id/{000001,000002}
+    val_sha = "333e0a7a1249235324ff7d953c6de39f083bc60d8f15e0063f432ea8d04961ea"
+    mini_lidar_canon = {"mini_val.lst": (2, val_sha)}
+    monkeypatch.setattr(lidar_seg, "CANONICAL_LIDAR_SPLITS", mini_lidar_canon)
+    monkeypatch.setattr(submission, "CANONICAL_LIDAR_SPLITS", mini_lidar_canon)
+
+    gt3 = tmp_path / "gt3"
+    pr3 = tmp_path / "pr3"
+    pt3 = tmp_path / "pt3"
+    for fid in ("000001", "000002"):
+        for r, sub in (
+            (gt3, "os1_cloud_node_semantickitti_label_id"),
+            (pr3, "os1_cloud_node_semantickitti_label_id"),
+            (pt3, "os1_cloud_node_kitti_bin"),
+        ):
+            (r / "00000" / sub).mkdir(parents=True, exist_ok=True)
+        np.array([3, 4], dtype="<u4").tofile(gt3 / "00000" / "os1_cloud_node_semantickitti_label_id" / f"{fid}.label")
+        np.array([3, 4], dtype="<u4").tofile(pr3 / "00000" / "os1_cloud_node_semantickitti_label_id" / f"{fid}.label")
+        np.ones((2, 4), dtype="<f4").tofile(pt3 / "00000" / "os1_cloud_node_kitti_bin" / f"{fid}.bin")
+    m_val = tmp_path / "mini_val.lst"
+    m_val.write_text(
+        "00000/os1_cloud_node_kitti_bin/000001.bin 00000/os1_cloud_node_semantickitti_label_id/000001.label\n"
+        "00000/os1_cloud_node_kitti_bin/000002.bin 00000/os1_cloud_node_semantickitti_label_id/000002.label\n",
+        encoding="utf-8",
+    )
+
+    # Without points_dir on zero-ghost split -> legacy_submittable=True, submittable=False!
+    res_leg = evaluate_lidar_segmentation_dirs(pr3, gt3, split_manifest=m_val, strict=True)
+    assert res_leg["evaluation_protocol"] == "legacy_label_only"
+    assert res_leg["zero_return_filtered"] is False
+    assert res_leg["legacy_submittable"] is True
+    assert res_leg["submittable"] is False
+
+    # With points_dir -> submittable=True, legacy_submittable=False, and validate_report passes!
+    res_off = evaluate_lidar_segmentation_dirs(pr3, gt3, points_dir=pt3, split_manifest=m_val, strict=True)
+    assert res_off["evaluation_protocol"] == "xyz_zero_return_filtered"
+    assert res_off["zero_return_filtered"] is True
+    assert res_off["submittable"] is True
+    assert res_off["legacy_submittable"] is False
+    rep3_ok = write_report(build_benchmark_report("semantic_segmentation_3d", res_off, method_name="ok3d"), tmp_path / "ok3d.json")
+    ok3, errs3 = validate_report(rep3_ok, require_submittable=True)
+    assert ok3 and not errs3
+
+    # Genuine 2D canonical submittable=True passes validate_report!
+    img_sha = "79755391ec9bcaf241d248134f536249863248b2c4277f30ab533da089a5c2c3"
+    mini_img_canon = {"mini_img.lst": (2, img_sha)}
+    monkeypatch.setattr(segmentation, "CANONICAL_IMAGE_SPLITS", mini_img_canon)
+    monkeypatch.setattr(submission, "CANONICAL_IMAGE_SPLITS", mini_img_canon)
+    gt2 = tmp_path / "gt2"
+    pr2 = tmp_path / "pr2"
+    for fid in ("f0", "f1"):
+        (gt2 / "00000" / "pylon_camera_node_label_id").mkdir(parents=True, exist_ok=True)
+        (pr2 / "00000" / "pylon_camera_node_label_id").mkdir(parents=True, exist_ok=True)
+        Image.fromarray(np.full((4, 4), 3, dtype=np.uint8)).save(gt2 / "00000" / "pylon_camera_node_label_id" / f"{fid}.png")
+        Image.fromarray(np.full((4, 4), 2, dtype=np.uint8)).save(pr2 / "00000" / "pylon_camera_node_label_id" / f"{fid}.png")
+    m_img = tmp_path / "mini_img.lst"
+    m_img.write_text(
+        "00000/pylon_camera_node/f0.jpg 00000/pylon_camera_node_label_id/f0.png\n"
+        "00000/pylon_camera_node/f1.jpg 00000/pylon_camera_node_label_id/f1.png\n",
+        encoding="utf-8",
+    )
+    res2_ok = evaluate_segmentation_dirs(pr2, gt2, split_manifest=m_img, raw_gt_ids=True, raw_pred_ids=False, strict=True)
+    assert res2_ok["submittable"] is True
+    rep2_ok = write_report(build_benchmark_report("semantic_segmentation_2d", res2_ok, method_name="ok2d"), tmp_path / "ok2d.json")
+    ok2, errs2 = validate_report(rep2_ok, require_submittable=True)
+    assert ok2 and not errs2
+
+    # 2. H2: Forged reports with faked booleans, wrong count, wrong digest, legacy protocol, or lowered depth floor rejected!
+    monkeypatch.setattr(submission, "CANONICAL_IMAGE_SPLITS", CANONICAL_IMAGE_SPLITS)
+    monkeypatch.setattr(submission, "CANONICAL_LIDAR_SPLITS", CANONICAL_LIDAR_SPLITS)
+
+    forged_2d = build_benchmark_report(
+        "semantic_segmentation_2d",
+        {
+            "task": "semantic_segmentation_2d",
+            "strict": True,
+            "submittable": True,
+            "official_split_verified": True,
+            "canonical_split_match": True,
+            "caller_split_complete": False,
+            "canonical_split_name": "test.lst",
+            "split_keyset_sha256": "0" * 64,
+            "num_gt_frames": 1,
+            "num_evaluated_frames": 1,
+            "missing_predictions": 0,
+            "extra_predictions": 0,
+            "metrics": {"mIoU": 0.99, "total_evaluated_pixels": 16, "invalid_prediction_pixels": 0},
+        },
+        method_name="forged2d",
+    )
+    f2_p = write_report(forged_2d, tmp_path / "forged2d.json")
+    ok_f2, errs_f2 = validate_report(f2_p, require_submittable=True)
+    assert not ok_f2 and any("canonical official 2D" in e for e in errs_f2)
+
+    forged_3d_leg = build_benchmark_report(
+        "semantic_segmentation_3d",
+        {
+            "task": "semantic_segmentation_3d",
+            "strict": True,
+            "submittable": True,
+            "legacy_submittable": True,
+            "evaluation_protocol": "legacy_label_only",
+            "zero_return_filtered": False,
+            "ghost_scans_unfiltered": [],
+            "official_split_verified": True,
+            "canonical_split_match": True,
+            "caller_split_complete": True,
+            "canonical_split_name": "pt_val.lst",
+            "split_keyset_sha256": CANONICAL_LIDAR_SPLITS["pt_val.lst"][1],
+            "num_gt_scans": 2413,
+            "num_evaluated_scans": 2413,
+            "missing_predictions": 0,
+            "extra_predictions": 0,
+            "metrics": {"mIoU": 0.9, "total_evaluated_points": 1000, "invalid_prediction_points": 0},
+        },
+        method_name="forged3d",
+    )
+    f3_p = write_report(forged_3d_leg, tmp_path / "forged3d.json")
+    ok_f3, errs_f3 = validate_report(f3_p, require_submittable=True)
+    assert not ok_f3 and any("xyz_zero_return_filtered" in e for e in errs_f3)
+
+    forged_depth = build_benchmark_report(
+        "depth_estimation",
+        {
+            "task": "depth_estimation",
+            "strict": True,
+            "submittable": True,
+            "official_split_verified": True,
+            "canonical_split_match": True,
+            "caller_split_complete": True,
+            "canonical_split_name": "test.lst",
+            "split_keyset_sha256": CANONICAL_IMAGE_SPLITS["test.lst"][1],
+            "num_gt_frames": 1672,
+            "num_evaluated_frames": 1672,
+            "missing_predictions": 0,
+            "extra_predictions": 0,
+            "min_coverage_pct_required": 10.0,
+            "coverage_pct": 50.0,
+            "metrics": {"n": 1000, "mae_m": 0.1, "rmse_m": 0.2},
+        },
+        method_name="forged_depth",
+    )
+    fd_p = write_report(forged_depth, tmp_path / "forged_depth.json")
+    ok_fd, errs_fd = validate_report(fd_p, require_submittable=True)
+    assert not ok_fd and any("95.0" in e for e in errs_fd)
+
+    # 3. M1: Duplicate input token rejected by load_manifest_pairs; malformed manifest gives structured FAIL in audit
+    dup_in = tmp_path / "dup_in.lst"
+    dup_in.write_text(
+        "00000/os1_cloud_node_kitti_bin/000000.bin 00000/os1_cloud_node_semantickitti_label_id/000000.label\n"
+        "00000/os1_cloud_node_kitti_bin/000000.bin 00000/os1_cloud_node_semantickitti_label_id/000001.label\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="Duplicate input key"):
+        load_manifest_pairs(dup_in)
+
+    bad_ds = tmp_path / "bad_audit_ds"
+    (bad_ds / "Rellis-3D").mkdir(parents=True)
+    (bad_ds / "pt_train.lst").write_text("a.bin x.label\na.bin x.label\n", encoding="utf-8")
+    (bad_ds / "pt_val.lst").write_text("b.bin y.label\n", encoding="utf-8")
+    (bad_ds / "pt_test.lst").write_text("c.bin z.label\n", encoding="utf-8")
+    audit_res = run_dataset_audit(bad_ds)
+    lid_chk = next(c for c in audit_res["checks"] if c["check"] == "lidar_split_disjointness")
+    assert lid_chk["status"] == "FAIL" and "malformed" in lid_chk["detail"]
+
+    # 4. Custom calibration YAML timing_diagnostics takes precedence over bundled timing_diagnostics.yaml
+    base_data = yaml.safe_load((REGISTRY_DIR / "calib_20261222.yaml").read_text(encoding="utf-8"))
+    base_data["timing_diagnostics"] = {
+        "timestamp_reference": "custom_ref",
+        "sign_convention": "custom_sign",
+        "grid_step_ms": 1.0,
+        "sequences": {"00000": {"os1_header_minus_cam_ms": 99.5}},
+    }
+    cal_custom = Calibration(base_data, sequence="0")
+    assert cal_custom.sequence == "00000"
+    assert cal_custom.sequence_timing_diagnostics_ms == {"os1_header_minus_cam_ms": 99.5}
+    assert cal_custom.timing_diagnostics_meta["timestamp_reference"] == "custom_ref"

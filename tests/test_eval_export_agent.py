@@ -86,9 +86,15 @@ def test_evaluators_and_submission_validator(tmp_path: Path) -> None:
     res_d = evaluate_depth_dirs(prd, gtd, expected_keys=["f0"], strict=True)
     assert abs(res_d["metrics"]["mae_m"] - 0.2) < 1e-3
     assert res_d["metrics"]["within_25cm_pct"] == 100.0
+    assert res_d["caller_split_complete"] is True
+    assert res_d["canonical_split_match"] is False
+    assert res_d["official_split_verified"] is False
+    assert res_d["submittable"] is False
     rep_d = write_report(build_benchmark_report("depth_estimation", res_d, method_name="m"), tmp_path / "depth.json")
-    ok_d, errs_d = validate_report(rep_d)
+    ok_d, errs_d = validate_report(rep_d, require_submittable=False)
     assert ok_d and not errs_d
+    ok_d_sub, errs_d_sub = validate_report(rep_d, require_submittable=True)
+    assert not ok_d_sub and any("canonical_split_match" in e for e in errs_d_sub)
 
     # 4. Odometry evaluator
     ts = np.arange(10, dtype=np.float64) * 0.1

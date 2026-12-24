@@ -8,10 +8,17 @@ from typing import Any
 
 import numpy as np
 
-from rellis3d_devkit.eval.segmentation import load_manifest_keys
+from rellis3d_devkit.eval.segmentation import (
+    CANONICAL_DEPTH_SPLITS,
+    CANONICAL_IMAGE_SPLITS,
+    classify_split_source,
+    load_manifest_keys,
+    normalize_manifest_key,
+)
 from rellis3d_devkit.io.depth import load_depth_png16
 
 DEFAULT_RANGE_EDGES: tuple[float, ...] = (0.5, 1.5, 5.0, 10.0, 20.0, 40.0, 65.5)
+MIN_OFFICIAL_DEPTH_COVERAGE_PCT: float = 95.0
 
 
 def _build_range_bins(min_depth_m: float, max_depth_m: float) -> list[tuple[float, float]]:
@@ -128,7 +135,7 @@ def evaluate_depth_dirs(
     if split_manifest is not None:
         official_keys = load_manifest_keys(split_manifest)
     elif expected_keys is not None:
-        official_keys = {Path(k).with_suffix("").as_posix() for k in expected_keys}
+        official_keys = {normalize_manifest_key(k) for k in expected_keys}
 
     if official_keys is not None:
         missing_gt = sorted(official_keys - set(gt_map.keys()))
@@ -184,18 +191,49 @@ def evaluate_depth_dirs(
         overall = {"n": 0}
         by_range = {}
 
-    official_verified = bool(
+    # Match canonical official Basler splits (either depth-folder keys or label-folder keys)
+    split_source, canonical_name, canonical_match, keyset_sha = classify_split_source(
+        split_manifest=split_manifest,
+        expected_keys=expected_keys,
+        resolved_keys=official_keys,
+        canonical_splits=CANONICAL_DEPTH_SPLITS,
+    )
+    if not canonical_match:
+        split_source_img, canonical_name_img, canonical_match_img, keyset_sha_img = classify_split_source(
+            split_manifest=split_manifest,
+            expected_keys=expected_keys,
+            resolved_keys=official_keys,
+            canonical_splits=CANONICAL_IMAGE_SPLITS,
+        )
+        if canonical_match_img:
+            split_source, canonical_name, canonical_match, keyset_sha = (
+                split_source_img,
+                canonical_name_img,
+                canonical_match_img,
+                keyset_sha_img,
+            )
+
+    caller_split_complete = bool(
         official_keys is not None
         and len(missing) == 0
         and len(extra) == 0
         and evaluated == len(official_keys)
     )
+    official_verified = bool(canonical_match and caller_split_complete)
+    effective_min_cov = max(MIN_OFFICIAL_DEPTH_COVERAGE_PCT, float(min_coverage_pct))
     coverage_ok = bool(total_gt_px > 0 and pooled_cov >= float(min_coverage_pct))
-    submittable = bool(strict and official_verified and coverage_ok and overall.get("n", 0) > 0)
+    official_coverage_ok = bool(total_gt_px > 0 and pooled_cov >= effective_min_cov)
+    submittable = bool(strict and official_verified and official_coverage_ok and overall.get("n", 0) > 0)
     return {
         "task": "depth_estimation",
         "strict": bool(strict),
+        "split_verification_source": split_source,
+        "split_keyset_sha256": keyset_sha,
+        "canonical_split_name": canonical_name,
+        "canonical_split_match": canonical_match,
+        "caller_split_complete": caller_split_complete,
         "official_split_verified": official_verified,
+        "coverage_ok": coverage_ok,
         "submittable": submittable,
         "min_depth_m": float(min_depth_m),
         "max_depth_m": float(max_depth_m),

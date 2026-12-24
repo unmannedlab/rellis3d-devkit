@@ -14,6 +14,7 @@ from rellis3d_devkit.eval.segmentation import (
     ConfusionMatrix,
     classify_split_source,
     load_manifest_keys,
+    normalize_manifest_key,
 )
 from rellis3d_devkit.io.sequence import load_kitti_bin, load_semantickitti_label
 from rellis3d_devkit.ontology import Ontology
@@ -28,6 +29,8 @@ KNOWN_GHOST_ZERO_RETURN_SCANS: tuple[str, ...] = (
 )
 
 _SEQ_RE = re.compile(r"^0000[0-4]$")
+_OS1_SEG_RE = re.compile(r"(?:^|[_\-])(?:os1|ouster)(?:$|[_\-])")
+_VEL_SEG_RE = re.compile(r"(?:^|[_\-])(?:vel|velodyne|vlp32|vlp32c)(?:$|[_\-])")
 
 
 def _collect_files_rel(directory: Path, suffix: str) -> dict[str, Path]:
@@ -47,9 +50,11 @@ def _extract_scan_identity(key: str) -> tuple[str | None, str | None, str]:
     """Extract explicit ``(sequence, sensor, frame)`` from a relative scan/label key.
 
     Supports flat ``00000/000000``, prefixed ``Rellis-3D/00000/os1_cloud_node_kitti_bin/000000``,
-    and sensor-specific Velodyne paths without collapsing sequences or conflating sensors.
+    and sensor-specific Velodyne paths without collapsing sequences or conflating sensors
+    (uses token-bounded sensor patterns so unrelated directories like ``development/`` are never
+    misclassified as Velodyne).
     """
-    parts = Path(key).with_suffix("").parts
+    parts = Path(normalize_manifest_key(key)).parts
     frame = parts[-1] if parts else key
     seq: str | None = None
     sensor: str | None = None
@@ -57,9 +62,9 @@ def _extract_scan_identity(key: str) -> tuple[str | None, str | None, str]:
         if _SEQ_RE.fullmatch(part):
             seq = part
         low = part.lower()
-        if "os1" in low or "ouster" in low:
+        if _OS1_SEG_RE.search(low):
             sensor = "os1"
-        elif "vel" in low or "velodyne" in low:
+        elif _VEL_SEG_RE.search(low):
             sensor = "vel"
     return seq, sensor, frame
 
@@ -82,16 +87,16 @@ def _resolve_points_path(
     by_full: dict[tuple[str | None, str | None, str], list[Path]],
     by_sf: dict[tuple[str | None, str], list[Path]],
 ) -> Path | None:
-    if key in pts_map:
-        return pts_map[key]
     seq, sensor, frame = _extract_scan_identity(key)
-    # 1. Exact (seq, sensor, frame) match when sensor is encoded
+    # 1. Sensor encoded in label key -> enforce unique (seq, sensor, frame) match first
     if sensor is not None:
         cands = by_full.get((seq, sensor, frame), [])
-        if len(cands) == 1:
-            return cands[0]
         if len(cands) > 1:
             raise ValueError(f"Ambiguous point clouds for '{key}' ({seq}/{sensor}/{frame}): {cands}")
+        if key in pts_map:
+            return pts_map[key]
+        if len(cands) == 1:
+            return cands[0]
         # Allow sensor-agnostic flat points_dir (<seq>/<frame>.bin) only if unambiguous
         cands_none = by_full.get((seq, None, frame), [])
         if len(cands_none) == 1:
@@ -99,15 +104,18 @@ def _resolve_points_path(
         if len(cands_none) > 1:
             raise ValueError(f"Ambiguous point clouds for '{key}': {cands_none}")
         return None
-    # 2. Sensor not encoded in label key -> require unique (seq, frame) match across points_dir
+    # 2. Sensor not encoded in label key -> enforce uniqueness across ALL (seq, frame) candidates
+    # BEFORE returning an exact flat match so flat+sensor-specific mixtures never silently resolve.
     cands_sf = by_sf.get((seq, frame), [])
-    if len(cands_sf) == 1:
-        return cands_sf[0]
     if len(cands_sf) > 1:
         raise ValueError(
             f"Ambiguous point clouds for '{key}' (found {len(cands_sf)} candidates: {cands_sf}). "
             "Pass sensor-specific directories or include sensor subfolders in keys."
         )
+    if key in pts_map:
+        return pts_map[key]
+    if len(cands_sf) == 1:
+        return cands_sf[0]
     return None
 
 
@@ -156,7 +164,7 @@ def evaluate_lidar_segmentation_dirs(
     if split_manifest is not None:
         official_keys = load_manifest_keys(split_manifest)
     elif expected_keys is not None:
-        official_keys = {Path(k).with_suffix("").as_posix() for k in expected_keys}
+        official_keys = {normalize_manifest_key(k) for k in expected_keys}
 
     if official_keys is not None:
         missing_gt = sorted(official_keys - set(gt_map.keys()))
@@ -248,9 +256,9 @@ def evaluate_lidar_segmentation_dirs(
         and metrics["total_evaluated_points"] > 0
         and metrics["invalid_prediction_points"] == 0
     )
-    # Official corrected certification requires zero-return filtering whenever known ghost scans appear;
-    # legacy label-only scoring reports legacy_submittable separately so protocols never mix.
-    submittable = bool(base_valid and (use_xyz_filter or len(ghost_scans_unfiltered) == 0))
+    # Official corrected certification strictly requires XYZ zero-return filtering (use_xyz_filter=True);
+    # legacy label-only scoring reports legacy_submittable separately so the two protocols never overlap.
+    submittable = bool(base_valid and use_xyz_filter and len(ghost_scans_unfiltered) == 0)
     legacy_submittable = bool(base_valid and not use_xyz_filter)
 
     return {

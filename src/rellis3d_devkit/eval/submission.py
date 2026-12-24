@@ -10,6 +10,13 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from rellis3d_devkit.eval.depth import MIN_OFFICIAL_DEPTH_COVERAGE_PCT
+from rellis3d_devkit.eval.segmentation import (
+    CANONICAL_DEPTH_SPLITS,
+    CANONICAL_IMAGE_SPLITS,
+    CANONICAL_LIDAR_SPLITS,
+)
+
 EXPECTED_DATASET = "RELLIS-3D"
 SCHEMA_VERSION = "1.0"
 VALID_TASKS = {
@@ -102,6 +109,58 @@ def write_report(report: dict[str, Any], path: str | Path) -> Path:
     return out
 
 
+def _validate_canonical_split_fields(
+    results: dict[str, Any],
+    *,
+    canonical_tables: tuple[dict[str, tuple[int, str]], ...],
+    count_gt_key: str,
+    count_eval_key: str,
+    task_label: str,
+    errors: list[str],
+) -> None:
+    """Cross-check canonical split name, key-set SHA-256, expected count, evaluated count, and completeness."""
+    if results.get("missing_predictions") != 0 or results.get("extra_predictions") != 0:
+        errors.append("missing_predictions and extra_predictions must both be 0.")
+    if results.get("caller_split_complete") is not True:
+        errors.append(f"caller_split_complete must be True for official {task_label} submission.")
+    if results.get("official_split_verified") is not True:
+        errors.append(f"official_split_verified must be True for official {task_label} submission.")
+    if results.get("canonical_split_match") is not True:
+        errors.append(f"canonical_split_match must be True for official {task_label} submission.")
+
+    cname = results.get("canonical_split_name")
+    got_sha = results.get("split_keyset_sha256")
+    if not isinstance(cname, str) or not cname:
+        errors.append(f"canonical_split_name must be a valid official split name for {task_label}.")
+        return
+    if not isinstance(got_sha, str) or len(got_sha) != 64:
+        errors.append(f"split_keyset_sha256 must be a 64-char SHA-256 hex digest for {task_label}.")
+        return
+
+    matched_spec: tuple[int, str] | None = None
+    for tbl in canonical_tables:
+        spec = tbl.get(cname)
+        if spec is not None and spec[1] == got_sha:
+            matched_spec = spec
+            break
+    if matched_spec is None:
+        errors.append(
+            f"canonical_split_name={cname!r} and split_keyset_sha256={got_sha[:12]!r} "
+            f"do not match any canonical official {task_label} split digest."
+        )
+        return
+
+    exp_count, _exp_sha = matched_spec
+    if results.get(count_gt_key) != exp_count:
+        errors.append(
+            f"{count_gt_key}={results.get(count_gt_key)!r} != canonical {cname} count {exp_count}."
+        )
+    if results.get(count_eval_key) != exp_count:
+        errors.append(
+            f"{count_eval_key}={results.get(count_eval_key)!r} != canonical {cname} count {exp_count}."
+        )
+
+
 def validate_report(
     path: str | Path, *, require_submittable: bool = True
 ) -> tuple[bool, list[str]]:
@@ -187,12 +246,14 @@ def validate_report(
             if not _is_int(results.get(k)) or results[k] <= 0:
                 errors.append(f"'{k}' must be integer > 0, got {results.get(k)!r}")
         if require_submittable:
-            if results.get("missing_predictions") != 0 or results.get("extra_predictions") != 0:
-                errors.append("missing_predictions and extra_predictions must both be 0.")
-            if results.get("official_split_verified") is not True:
-                errors.append("official_split_verified must be True for official submission.")
-            if results.get("canonical_split_match") is not True:
-                errors.append("canonical_split_match must be True for official 2D submission.")
+            _validate_canonical_split_fields(
+                results,
+                canonical_tables=(CANONICAL_IMAGE_SPLITS,),
+                count_gt_key="num_gt_frames",
+                count_eval_key="num_evaluated_frames",
+                task_label="2D",
+                errors=errors,
+            )
 
     elif task == "semantic_segmentation_3d":
         m = results.get("metrics")
@@ -211,12 +272,22 @@ def validate_report(
             if not _is_int(results.get(k)) or results[k] <= 0:
                 errors.append(f"'{k}' must be integer > 0, got {results.get(k)!r}")
         if require_submittable:
-            if results.get("missing_predictions") != 0 or results.get("extra_predictions") != 0:
-                errors.append("missing_predictions and extra_predictions must both be 0.")
-            if results.get("official_split_verified") is not True:
-                errors.append("official_split_verified must be True for official submission.")
-            if results.get("canonical_split_match") is not True:
-                errors.append("canonical_split_match must be True for official 3D submission.")
+            _validate_canonical_split_fields(
+                results,
+                canonical_tables=(CANONICAL_LIDAR_SPLITS,),
+                count_gt_key="num_gt_scans",
+                count_eval_key="num_evaluated_scans",
+                task_label="3D",
+                errors=errors,
+            )
+            if results.get("evaluation_protocol") != "xyz_zero_return_filtered":
+                errors.append(
+                    "Official 3D submission requires evaluation_protocol='xyz_zero_return_filtered'."
+                )
+            if results.get("zero_return_filtered") is not True:
+                errors.append("Official 3D submission requires zero_return_filtered=True.")
+            if results.get("legacy_submittable") is True:
+                errors.append("Official 3D submission cannot have legacy_submittable=True.")
             if results.get("ghost_scans_unfiltered"):
                 errors.append("Unfiltered startup ghost scans present; supply --points-dir for official 3D submission.")
 
@@ -234,14 +305,19 @@ def validate_report(
         if not _is_number(cov) or not (0.0 <= float(cov) <= 100.0):
             errors.append(f"coverage_pct out of [0, 100]: {cov!r}")
         elif require_submittable:
-            req_cov = float(results.get("min_coverage_pct_required", 95.0))
+            # Never let an untrusted report JSON lower the official 95% coverage floor
+            req_cov = max(MIN_OFFICIAL_DEPTH_COVERAGE_PCT, float(results.get("min_coverage_pct_required", 95.0)))
             if float(cov) < req_cov:
                 errors.append(f"coverage_pct {cov} < required {req_cov}.")
         if require_submittable:
-            if results.get("missing_predictions") != 0 or results.get("extra_predictions") != 0:
-                errors.append("missing_predictions and extra_predictions must both be 0.")
-            if results.get("official_split_verified") is not True:
-                errors.append("official_split_verified must be True for official submission.")
+            _validate_canonical_split_fields(
+                results,
+                canonical_tables=(CANONICAL_DEPTH_SPLITS, CANONICAL_IMAGE_SPLITS),
+                count_gt_key="num_gt_frames",
+                count_eval_key="num_evaluated_frames",
+                task_label="depth",
+                errors=errors,
+            )
 
     elif task == "odometry":
         ate = results.get("ate_3d")

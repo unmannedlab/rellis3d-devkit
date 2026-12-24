@@ -134,13 +134,16 @@ class Calibration:
             k: float(v) for k, v in imu_meta.items() if isinstance(v, (int, float))
         }
         diag_path = REGISTRY_DIR / "timing_diagnostics.yaml"
-        diag_raw = (
-            yaml.safe_load(diag_path.read_text(encoding="utf-8"))
-            if diag_path.is_file()
-            else imu_meta.get("per_sequence_timing_diagnostics_ms", {})
-        )
+        custom_diag = data.get("timing_diagnostics") or imu_meta.get("per_sequence_timing_diagnostics_ms")
+        if isinstance(custom_diag, dict) and custom_diag:
+            diag_raw = custom_diag if "sequences" in custom_diag else {"sequences": custom_diag}
+        elif diag_path.is_file():
+            diag_raw = yaml.safe_load(diag_path.read_text(encoding="utf-8"))
+        else:
+            diag_raw = {}
         diag_seqs = diag_raw.get("sequences", {}) if isinstance(diag_raw, dict) else {}
         self.timing_diagnostics_meta: dict[str, Any] = {
+            "timestamp_reference": str(diag_raw.get("timestamp_reference", "")),
             "sign_convention": str(diag_raw.get("sign_convention", "")),
             "grid_step_ms": float(diag_raw.get("grid_step_ms", 5.0)),
         } if isinstance(diag_raw, dict) and diag_raw else {}
