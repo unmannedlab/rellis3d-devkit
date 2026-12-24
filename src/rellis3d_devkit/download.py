@@ -22,9 +22,11 @@ DEFAULT_HTTP_TIMEOUT_S = 60.0
 MAX_ZIP_MEMBERS = 250_000
 MAX_ZIP_TOTAL_BYTES = 120 * 1024**3
 MAX_ZIP_MEMBER_BYTES = 70 * 1024**3
-# Real sparse uint32 SemanticKITTI .label files (mostly void/grass) legitimately compress 200-450x;
-# pure zero-filled DEFLATE bombs hit ~1000x.
-MAX_ZIP_RATIO = 600.0
+# Real sparse uint32 SemanticKITTI .label members legitimately reach 206.3x while the full
+# archive aggregate ratio is ~39x; pure zero-filled DEFLATE bombs hit ~1000x.
+MAX_ZIP_MEMBER_RATIO = 300.0
+MAX_ZIP_AGGREGATE_RATIO = 120.0
+MAX_ZIP_RATIO = MAX_ZIP_MEMBER_RATIO
 
 
 def _sha256_file(path: Path) -> str:
@@ -144,7 +146,8 @@ def extract_zip(
     max_members: int = MAX_ZIP_MEMBERS,
     max_total_bytes: int = MAX_ZIP_TOTAL_BYTES,
     max_member_bytes: int = MAX_ZIP_MEMBER_BYTES,
-    max_compression_ratio: float = MAX_ZIP_RATIO,
+    max_compression_ratio: float = MAX_ZIP_MEMBER_RATIO,
+    max_aggregate_ratio: float = MAX_ZIP_AGGREGATE_RATIO,
 ) -> Path:
     """Transactionally extract a ZIP into ``target_dir`` with zip-slip, sharded ZIP-bomb, and digest checks."""
     zip_p = Path(zip_path)
@@ -175,6 +178,7 @@ def extract_zip(
 
             total_declared_uncomp = 0
             total_declared_comp = 0
+            seen_dests: set[Path] = set()
             for info in infos:
                 # Reject absolute or escaping paths
                 if info.filename.startswith(("/", "\\")):
@@ -182,6 +186,10 @@ def extract_zip(
                 out_member = (stage_root / info.filename).resolve()
                 if stage_resolved not in out_member.parents and out_member != stage_resolved:
                     raise RuntimeError(f"Unsafe zip member path '{info.filename}' in {zip_p}")
+                if not info.is_dir():
+                    if out_member in seen_dests:
+                        raise RuntimeError(f"Duplicate normalized zip member path '{info.filename}' in {zip_p}")
+                    seen_dests.add(out_member)
                 # Reject symlinks inside zip (Unix mode 0o120000)
                 unix_mode = (info.external_attr >> 16) & 0o170000
                 if unix_mode == 0o120000:
@@ -206,10 +214,16 @@ def extract_zip(
 
             if total_declared_uncomp > 0 and total_declared_comp > 0:
                 agg_ratio = total_declared_uncomp / float(total_declared_comp)
-                if agg_ratio > float(max_compression_ratio):
+                if agg_ratio > float(max_aggregate_ratio):
                     raise RuntimeError(
-                        f"Aggregate compression ratio ({agg_ratio:.1f}x) exceeds limit {max_compression_ratio}x."
+                        f"Aggregate compression ratio ({agg_ratio:.1f}x) exceeds limit {max_aggregate_ratio}x."
                     )
+            free_bytes = shutil.disk_usage(target_dir).free
+            if total_declared_uncomp > free_bytes:
+                raise RuntimeError(
+                    f"Insufficient free disk space to extract '{zip_p}': need {total_declared_uncomp:,} B, "
+                    f"available {free_bytes:,} B."
+                )
 
             # Meter actual extracted bytes while writing to staging
             actual_total = 0

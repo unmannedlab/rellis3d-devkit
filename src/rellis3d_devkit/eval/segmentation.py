@@ -91,6 +91,38 @@ def _collect_masks_rel(directory: Path) -> dict[str, Path]:
     return out
 
 
+CANONICAL_IMAGE_SPLITS: dict[str, int] = {
+    "train.lst": 3302,
+    "val.lst": 983,
+    "test.lst": 1672,
+}
+
+CANONICAL_LIDAR_SPLITS: dict[str, int] = {
+    "pt_train.lst": 7800,
+    "pt_val.lst": 2413,
+    "pt_test.lst": 3343,
+}
+
+
+def classify_split_source(
+    *,
+    split_manifest: str | Path | None,
+    expected_keys: Iterable[str] | None,
+    resolved_keys: set[str] | None,
+    canonical_splits: dict[str, int],
+) -> tuple[str, str | None, bool]:
+    """Distinguish canonical official RELLIS-3D split manifests from custom manifests or caller key lists."""
+    if split_manifest is not None:
+        name = Path(split_manifest).name
+        expected_n = canonical_splits.get(name)
+        if expected_n is not None and resolved_keys is not None and len(resolved_keys) == expected_n:
+            return "canonical_official_manifest", name, True
+        return "custom_manifest", None, False
+    if expected_keys is not None:
+        return "caller_expected_keys", None, False
+    return "none", None, False
+
+
 def load_manifest_keys(manifest_path: str | Path) -> set[str]:
     """Load expected relative keys (one per line; accepts RELLIS `.lst` format) from a split manifest."""
     keys: set[str] = set()
@@ -187,6 +219,12 @@ def evaluate_segmentation_dirs(
 
     metrics = cm.summary(ont.class_names)
     trav_metrics = cm_trav.summary(trav_names)
+    split_source, canonical_name, canonical_match = classify_split_source(
+        split_manifest=split_manifest,
+        expected_keys=expected_keys,
+        resolved_keys=official_keys,
+        canonical_splits=CANONICAL_IMAGE_SPLITS,
+    )
     official_verified = bool(
         official_keys is not None
         and len(missing) == 0
@@ -199,6 +237,9 @@ def evaluate_segmentation_dirs(
     return {
         "task": "semantic_segmentation_2d",
         "strict": bool(strict),
+        "split_verification_source": split_source,
+        "canonical_split_name": canonical_name,
+        "canonical_split_match": canonical_match,
         "official_split_verified": official_verified,
         "submittable": submittable,
         "num_gt_frames": len(target_keys),

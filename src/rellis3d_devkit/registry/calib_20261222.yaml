@@ -85,12 +85,53 @@ stereo:
 imu_time_offsets_ms:
   os1_to_vn300: 10.1
   os1_to_warthog: 24.6
-  per_sequence_lag_vs_camera_header_ms:
-    "00000": {os1_imu: -5.0, vectornav_imu: 5.0, warthog_imu: 20.0, os1_header_minus_cam_ms: 17.25}
-    "00001": {os1_imu: 20.0, vectornav_imu: 35.0, warthog_imu: 50.0, os1_header_minus_cam_ms: 41.81}
-    "00002": {os1_imu: 25.0, vectornav_imu: 35.0, warthog_imu: 50.0, os1_header_minus_cam_ms: 40.09}
-    "00003": {os1_imu: 15.0, vectornav_imu: 25.0, warthog_imu: 40.0, os1_header_minus_cam_ms: 34.24}
-    "00004": {os1_imu: 5.0, vectornav_imu: 15.0, warthog_imu: 30.0, os1_header_minus_cam_ms: 23.39}
+  # Diagnostic gyro-vs-pose lag estimates (5 ms grid); positive lag means published pose
+  # increments best fit angular rates sampled LATER than the exported Basler camera header.
+  # Note: warthog_imu translation in transforms_T_anchor_sensor is a nominal os1_imu co-located fallback.
+  per_sequence_timing_diagnostics_ms:
+    sign_convention: "positive_means_pose_fits_later_gyro_rates_than_camera_header"
+    grid_step_ms: 5.0
+    sequences:
+      "00000":
+        os1_header_minus_cam_ms: 17.25
+        os1_imu_selected_ms: -5.0
+        os1_imu_holdout_best_ms: -10.0
+        vectornav_imu_selected_ms: 5.0
+        vectornav_imu_holdout_best_ms: 0.0
+        warthog_imu_selected_ms: 20.0
+        warthog_imu_holdout_best_ms: 15.0
+      "00001":
+        os1_header_minus_cam_ms: 41.81
+        os1_imu_selected_ms: 20.0
+        os1_imu_holdout_best_ms: 20.0
+        vectornav_imu_selected_ms: 35.0
+        vectornav_imu_holdout_best_ms: 30.0
+        warthog_imu_selected_ms: 50.0
+        warthog_imu_holdout_best_ms: 50.0
+      "00002":
+        os1_header_minus_cam_ms: 40.09
+        os1_imu_selected_ms: 25.0
+        os1_imu_holdout_best_ms: 15.0
+        vectornav_imu_selected_ms: 35.0
+        vectornav_imu_holdout_best_ms: 25.0
+        warthog_imu_selected_ms: 50.0
+        warthog_imu_holdout_best_ms: 45.0
+      "00003":
+        os1_header_minus_cam_ms: 34.24
+        os1_imu_selected_ms: 15.0
+        os1_imu_holdout_best_ms: 10.0
+        vectornav_imu_selected_ms: 25.0
+        vectornav_imu_holdout_best_ms: 25.0
+        warthog_imu_selected_ms: 40.0
+        warthog_imu_holdout_best_ms: 40.0
+      "00004":
+        os1_header_minus_cam_ms: 23.39
+        os1_imu_selected_ms: 5.0
+        os1_imu_holdout_best_ms: 5.0
+        vectornav_imu_selected_ms: 15.0
+        vectornav_imu_holdout_best_ms: 15.0
+        warthog_imu_selected_ms: 30.0
+        warthog_imu_holdout_best_ms: 30.0
   vn300_day_yaw_shift_deg:
     "2020-02-13": 3.22
     "2020-02-15": 0.0

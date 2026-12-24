@@ -189,6 +189,14 @@ def cmd_eval_seg_2d(
 def cmd_eval_seg_3d(
     pred_dir: Path = typer.Option(..., help="Directory of predicted `.label` files."),
     gt_dir: Path = typer.Option(..., help="Directory of RELLIS-3D GT `.label` files."),
+    points_dir: Path | None = typer.Option(
+        None, help="Directory of corresponding `.bin` clouds to filter missing (0,0,0) ghost labels."
+    ),
+    filter_zero_returns: bool = typer.Option(
+        True,
+        "--filter-zero-returns/--legacy-unfiltered",
+        help="Mask missing (0,0,0) returns via --points-dir (or use --legacy-unfiltered for label-only scoring).",
+    ),
     split_manifest: Path | None = typer.Option(None, help="Official split `.lst`/manifest for submittable eval."),
     raw_gt_ids: bool = typer.Option(True, "--raw-gt/--contiguous-gt"),
     raw_pred_ids: bool = typer.Option(True, "--raw-pred/--contiguous-pred"),
@@ -200,6 +208,8 @@ def cmd_eval_seg_3d(
     res = evaluate_lidar_segmentation_dirs(
         pred_dir,
         gt_dir,
+        points_dir=points_dir,
+        filter_zero_returns=filter_zero_returns,
         raw_gt_ids=raw_gt_ids,
         raw_pred_ids=raw_pred_ids,
         split_manifest=split_manifest,
@@ -212,6 +222,8 @@ def cmd_eval_seg_3d(
         provenance={
             "pred_dir": str(pred_dir),
             "gt_dir": str(gt_dir),
+            "points_dir": str(points_dir) if points_dir else None,
+            "filter_zero_returns": bool(filter_zero_returns),
             "split_manifest": str(split_manifest) if split_manifest else None,
         },
     )

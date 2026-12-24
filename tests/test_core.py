@@ -228,26 +228,45 @@ def test_zip_slip_blocked_and_indexed_bag_reader(tmp_path: Path) -> None:
     assert reader.topics == ["/nerian/left/image_raw"]
 
 
-def test_rear_comoving_cluster_mask_and_00003_metadata() -> None:
+def test_rear_comoving_cluster_mask_and_registry_metadata() -> None:
     pts = np.array(
         [
-            [2.8, 0.0, 0.0, 10.0],   # inside rear cluster (+X is rear)
-            [3.2, -0.5, 0.4, 20.0],  # inside rear cluster
-            [2.0, 0.0, 0.0, 30.0],   # too close (< 2.25 m)
-            [-3.0, 0.0, 0.0, 40.0],  # front of robot (-X)
-            [3.0, 1.5, 0.0, 50.0],   # outside |y| < 1.2
-            [3.0, 0.0, 0.8, 60.0],   # outside |z| < 0.65
+            [2.8, 0.0, 0.0, 10.0],    # inside bounded rear cluster [2.25, 4.0)
+            [3.2, -0.5, 0.4, 20.0],   # inside bounded rear cluster
+            [6.5, 0.0, 0.0, 25.0],    # far terrain (> 4.0 m) excluded by default x_max=4.0
+            [2.0, 0.0, 0.0, 30.0],    # too close (< 2.25 m)
+            [-3.0, 0.0, 0.0, 40.0],   # front of robot (-X)
+            [3.0, 1.5, 0.0, 50.0],    # outside |y| < 1.2
+            [3.0, 0.0, 0.8, 60.0],    # outside |z| < 0.65
         ],
         dtype=np.float32,
     )
     mask = rear_comoving_cluster_mask(pts)
     assert mask.dtype == np.bool_
-    assert mask.tolist() == [True, True, False, False, False, False]
+    assert mask.tolist() == [True, True, False, False, False, False, False]
 
-    # Sequence 00001 remains clean; 00003 carries audit notes
+    # Explicit unbounded mode includes far point at x=6.5
+    mask_unbounded = rear_comoving_cluster_mask(pts, x_max=None)
+    assert mask_unbounded.tolist() == [True, True, True, False, False, False, False]
+
+    with pytest.raises(ValueError, match="x_max"):
+        rear_comoving_cluster_mask(pts, x_min=3.0, x_max=2.5)
+
+    # Sequence registry sanity: no placeholder round synced sizes; durations match spans; 00001 clean
+    for s in list_sequences():
+        assert s.synced_bag_size_bytes % 1_000_000 != 0, f"Placeholder synced bag size on {s.name}"
+        assert s.duration_s > 200.0
     assert get_sequence("00001").is_clean is True
     assert get_sequence("00003").is_clean is False
-    assert any("0.75-row" in msg for msg in get_sequence("00003").known_issues)
+    assert any("000000.label" in msg for msg in get_sequence("00003").known_issues)
+
+    # Per-sequence timing diagnostics exposed through Calibration API and summary_dict()
+    cal3 = Calibration.for_sequence("00003")
+    assert cal3.sequence_timing_diagnostics_ms is not None
+    assert cal3.sequence_timing_diagnostics_ms["os1_header_minus_cam_ms"] == pytest.approx(34.24)
+    assert cal3.timing_diagnostics_meta["sign_convention"].startswith("positive_means_")
+    summ = cal3.summary_dict()
+    assert summ["sequence_timing_diagnostics_ms"]["os1_imu_selected_ms"] == 15.0
 
 
 def test_deskew_os1_scan_exact_recovery_and_zero_returns() -> None:
@@ -276,8 +295,8 @@ def test_deskew_os1_scan_exact_recovery_and_zero_returns() -> None:
     for offset in (0.0, 0.75):
         scan_idx = 2
         t_col = np.linspace(0.0, 0.10, n_cols, endpoint=False)
-        row_f = scan_idx + offset + (t_col - 0.05) / 0.10
-        ts_q = np.interp(row_f, np.arange(n_poses, dtype=np.float64), ts)
+        ts_mid = float(np.interp(scan_idx + offset, np.arange(n_poses, dtype=np.float64), ts))
+        ts_q = ts_mid + (t_col - 0.05)
         R_c, t_c = traj.interpolate(ts_q, strict_bounds=False)
         # Synthesize skewed sensor-frame returns in col_major (n_cols, 64, 3): p_sensor = R_c^T (p_world - t_c)
         sensor_xyz = np.einsum("cji,crj->cri", R_c, world_static - t_c[:, None, :]).reshape(-1, 3)
@@ -327,6 +346,30 @@ def test_deskew_os1_scan_exact_recovery_and_zero_returns() -> None:
         dw_rm_back = dw_rm.reshape(64, n_cols, 4).transpose(1, 0, 2).reshape(-1, 4)
         np.testing.assert_allclose(dw_rm_back, deskewed_world, atol=1e-5)
 
+    # Non-10Hz (5 Hz, dt=0.20 s) trajectory: scan_duration_s=0.10 must span [-0.05s, +0.05s], NOT [-0.10s, +0.10s]
+    traj_5hz = Trajectory(timestamps=np.arange(n_poses, dtype=np.float64) * 0.2, poses=poses)
+    pts_2col = np.ones((2 * 64, 3), dtype=np.float64)
+    # Column 0 at t_mid - 0.05s -> x = 1.2 * (2 - 0.25) = 2.1, NOT 1.2 * (2 - 0.5) = 1.8!
+    out_5hz_100ms = deskew_os1_scan(pts_2col, traj_5hz, 2, scan_duration_s=0.10, output_frame="world")
+    out_5hz_200ms = deskew_os1_scan(pts_2col, traj_5hz, 2, scan_duration_s=0.20, output_frame="world")
+    assert not np.allclose(out_5hz_100ms, out_5hz_200ms)
+
+    # Plain Python list and integer inputs work cleanly without AttributeError or integer truncation
+    out_list = deskew_os1_scan(pts_2col.tolist(), traj, 2, output_frame="world")
+    assert out_list.dtype == np.float64
+    out_int = deskew_os1_scan(np.ones((64, 3), dtype=np.int32), traj, 2, output_frame="world")
+    assert out_int.dtype == np.float64 and abs(float(out_int[0, 0]) - round(float(out_int[0, 0]))) > 1e-3
+
+    # Endpoint clamping emits warning, boundary_mode="raise" raises ValueError
+    with pytest.warns(UserWarning, match="clamping"):
+        deskew_os1_scan(pts_2col, traj, 0, midpoint_row_offset=0.0)
+    with pytest.raises(ValueError, match="exceed"):
+        deskew_os1_scan(pts_2col, traj, 0, midpoint_row_offset=0.0, boundary_mode="raise")
+
+    with pytest.raises(TypeError, match="integer"):
+        deskew_os1_scan(pts_2col, traj, 1.5)  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="non-finite"):
+        deskew_os1_scan(pts_2col, traj, 2, column_times_s=np.array([0.0, np.nan]))
     with pytest.raises(ValueError, match="divisible by 64"):
         deskew_os1_scan(np.ones((100, 3), dtype=np.float32), traj, 1)
     with pytest.raises(ValueError, match="output_frame"):

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import warnings
+
 import numpy as np
 from scipy.spatial.transform import Rotation
 
@@ -156,24 +158,34 @@ def rear_comoving_cluster_mask(
     points_os1: np.ndarray,
     *,
     x_min: float = 2.25,
+    x_max: float | None = 4.0,
     abs_y_max: float = 1.2,
     abs_z_max: float = 0.65,
 ) -> np.ndarray:
-    """Flag Ouster OS1-64 returns in the rear sensor-relative box for separate diagnostic reporting.
+    """Flag Ouster OS1-64 returns in the near-field rear sensor-relative box for separate diagnostic reporting.
 
-    On the RELLIS-3D Warthog rig, Ouster ``+X`` points rearward (behind the robot), where a
-    co-moving rear cluster (labeled ``void`` under 3 m and ``person``/``void`` from 3-3.5 m in
-    sequence ``00003``) persists in sensor coordinates. Returns a boolean mask without dropping
-    any measured points so clearance/all-ray benchmarks remain unaltered.
+    On the RELLIS-3D Warthog rig, Ouster ``+X`` points rearward (behind the robot). Across all
+    five sequences (``00000``-``00004``), returns in ``2.25 < x < 4.0 m, |y| < 1.2 m, |z| < 0.65 m``
+    exhibit a sharp ``3.00 m`` label transition from 100% ``void`` (``2.25-3.00 m``) to
+    ``93.2%-99.8%`` ``person`` (``3.00-3.50 m``).
+
+    Pass ``x_max=None`` only if you explicitly want the unbounded rear corridor (which also
+    includes distant static terrain beyond ``4 m``). Returns a boolean mask without dropping any
+    measured points so clearance/all-ray benchmarks remain unaltered.
     """
     pts = np.asarray(points_os1, dtype=np.float64)
     if pts.ndim != 2 or pts.shape[1] < 3:
         raise ValueError(f"Expected (N, >=3) Ouster points array, got {pts.shape}")
-    return (
+    mask = (
         (pts[:, 0] > float(x_min))
         & (np.abs(pts[:, 1]) < float(abs_y_max))
         & (np.abs(pts[:, 2]) < float(abs_z_max))
     )
+    if x_max is not None:
+        if float(x_max) <= float(x_min):
+            raise ValueError(f"x_max ({x_max}) must be greater than x_min ({x_min}).")
+        mask &= pts[:, 0] < float(x_max)
+    return mask
 
 
 def deskew_os1_scan(
@@ -187,19 +199,19 @@ def deskew_os1_scan(
     output_frame: str = "world",
     preserve_zero_returns: bool = True,
     layout: str = "col_major",
+    boundary_mode: str = "clamp",
 ) -> np.ndarray:
     """Apply per-column SE(3) scan motion compensation (SLERP + linear translation) to an Ouster OS1-64 scan.
 
     RELLIS-3D SemanticKITTI ``.bin`` Ouster OS1-64 clouds store ``131,072`` points in
-    azimuth-major ``(n_cols, 64)`` order (``layout="col_major"``, where column ``0`` is at
-    ``+X`` rear and column ``1024`` is at ``-X`` forward). For each azimuth column ``c``,
-    looks up the sensor pose at fractional pose row:
-        ``row(c) = scan_index + midpoint_row_offset + (t_c - 0.5 * scan_duration_s) / scan_duration_s``
-    where ``t_c`` defaults to uniform azimuth sweep ``[0, scan_duration_s)`` across columns.
+    azimuth-major ``(n_cols, 64)`` order (``layout="col_major"``, where column ``0`` sits near
+    ``+X`` rear and column ``1024`` near ``-X`` forward). Computes the midpoint pose timestamp at
+    ``scan_index + midpoint_row_offset`` and adds physical column-time offsets
+    ``(t_c - 0.5 * scan_duration_s)`` in seconds before interpolating ``trajectory``.
 
     Parameters
     ----------
-    points_os1 : (N, >=3) array
+    points_os1 : (N, >=3) array_like
         Ordered Ouster OS1-64 point cloud in sensor coordinates.
     trajectory : Trajectory
         6-DOF ``T_world_os1`` trajectory (e.g., ``seq.trajectory``).
@@ -207,11 +219,12 @@ def deskew_os1_scan(
         Nominal integer pose row index ``i`` corresponding to the scan.
     midpoint_row_offset : float, default 0.0
         Fractional row shift applied to the scan midpoint relative to ``scan_index``
-        (e.g., ``0.0`` baseline or ``+0.75`` to test the ~84 ms camera-to-forward-LiDAR lag
-        observed across RELLIS-3D sequences).
+        (e.g., ``0.0`` baseline or ``+0.75`` corresponding to the empirical ~0.6-0.75 row
+        LiDAR scan-to-scan alignment optimum observed across ``00000``-``00004``, where
+        recorded forward points trail camera headers by ~68-92 ms).
     scan_duration_s : float, default 0.10
-        Total sweep duration in seconds (~99.93 ms for Ouster OS1-64 at 10 Hz).
-    column_times_s : optional (n_cols,) array
+        Total sweep duration in seconds (~99.94 ms for Ouster OS1-64 at 10 Hz).
+    column_times_s : optional (n_cols,) array_like
         Recorded per-column timestamps relative to column 0 in seconds.
     output_frame : {"world", "scan_pose"}, default "world"
         If ``"world"``, returns deskewed points in world coordinates. If ``"scan_pose"``,
@@ -222,16 +235,27 @@ def deskew_os1_scan(
     layout : {"col_major", "row_major"}, default "col_major"
         Memory layout of the ordered ``64``-ring cloud: ``"col_major"`` for ``(n_cols, 64)``
         (RELLIS-3D ``.bin`` default) or ``"row_major"`` for ``(64, n_cols)``.
+    boundary_mode : {"clamp", "raise"}, default "clamp"
+        How to handle column query timestamps outside ``[trajectory.t_min, trajectory.t_max]``:
+        ``"clamp"`` clamps to endpoint poses and emits a ``UserWarning``; ``"raise"`` raises
+        ``ValueError``.
     """
     if output_frame not in ("world", "scan_pose"):
         raise ValueError("output_frame must be 'world' or 'scan_pose'.")
     if layout not in ("col_major", "row_major"):
         raise ValueError("layout must be 'col_major' or 'row_major'.")
-    if float(scan_duration_s) <= 0.0:
-        raise ValueError(f"scan_duration_s must be positive, got {scan_duration_s}.")
-    pts = np.asarray(points_os1, dtype=np.float64)
+    if boundary_mode not in ("clamp", "raise"):
+        raise ValueError("boundary_mode must be 'clamp' or 'raise'.")
+    if isinstance(scan_index, (bool, float, np.floating)) or not isinstance(scan_index, (int, np.integer)):
+        raise TypeError(f"scan_index must be an integer, got {type(scan_index).__name__}.")
+    if not np.isfinite(float(scan_duration_s)) or float(scan_duration_s) <= 0.0:
+        raise ValueError(f"scan_duration_s must be positive and finite, got {scan_duration_s}.")
+
+    pts_in = np.asarray(points_os1)
+    pts = np.asarray(pts_in, dtype=np.float64)
     if pts.ndim != 2 or pts.shape[1] < 3:
         raise ValueError(f"Expected (N, >=3) Ouster points array, got {pts.shape}")
+    out_dtype = pts_in.dtype if np.issubdtype(pts_in.dtype, np.floating) else np.float64
     n_pts = pts.shape[0]
     if n_pts % 64 != 0 or n_pts == 0:
         raise ValueError(
@@ -242,20 +266,49 @@ def deskew_os1_scan(
         t_col = np.asarray(column_times_s, dtype=np.float64).ravel()
         if t_col.size != n_cols:
             raise ValueError(f"column_times_s length {t_col.size} != n_cols {n_cols}.")
+        if not np.all(np.isfinite(t_col)):
+            raise ValueError("column_times_s contains non-finite values.")
     else:
         t_col = np.linspace(0.0, float(scan_duration_s), n_cols, endpoint=False, dtype=np.float64)
 
     n_poses = len(trajectory)  # type: ignore[arg-type]
-    if not (0 <= int(scan_index) < n_poses):
-        raise IndexError(f"scan_index {scan_index} out of trajectory bounds [0, {n_poses}).")
+    scan_i = int(scan_index)
+    if not (0 <= scan_i < n_poses):
+        raise IndexError(f"scan_index {scan_i} out of trajectory bounds [0, {n_poses}).")
 
     zero_mask = (pts[:, 0] == 0.0) & (pts[:, 1] == 0.0) & (pts[:, 2] == 0.0)
 
-    # Map fractional row index onto trajectory timestamps linearly between adjacent pose rows
-    row_f = float(scan_index) + float(midpoint_row_offset) + (t_col - 0.5 * float(scan_duration_s)) / float(scan_duration_s)
+    # Resolve midpoint timestamp at fractional row (scan_index + midpoint_row_offset), then add
+    # physical column offsets in seconds so scan_duration_s is honored for any pose rate.
     row_grid = np.arange(n_poses, dtype=np.float64)
-    ts_query = np.interp(row_f, row_grid, trajectory.timestamps)  # type: ignore[attr-defined]
-    R_cols, t_cols = trajectory.interpolate(ts_query, strict_bounds=False)  # type: ignore[attr-defined]
+    ts_arr = np.asarray(trajectory.timestamps, dtype=np.float64)  # type: ignore[attr-defined]
+    mid_row = float(scan_i) + float(midpoint_row_offset)
+    if mid_row < 0.0 or mid_row > float(n_poses - 1):
+        if boundary_mode == "raise":
+            raise ValueError(f"Midpoint row {mid_row} exceeds trajectory row bounds [0, {n_poses - 1}].")
+        warnings.warn(
+            f"deskew_os1_scan: midpoint row {mid_row:.2f} clamped to trajectory bounds [0, {n_poses - 1}].",
+            UserWarning,
+            stacklevel=2,
+        )
+    ts_mid = float(np.interp(mid_row, row_grid, ts_arr))
+    ts_query = ts_mid + (t_col - 0.5 * float(scan_duration_s))
+
+    t_min, t_max = float(ts_arr[0]), float(ts_arr[-1])
+    if np.any(ts_query < t_min) or np.any(ts_query > t_max):
+        if boundary_mode == "raise":
+            raise ValueError(
+                f"Column query timestamps [{ts_query.min():.4f}, {ts_query.max():.4f}] exceed "
+                f"trajectory bounds [{t_min:.4f}, {t_max:.4f}]."
+            )
+        warnings.warn(
+            f"deskew_os1_scan: scan_index={scan_i} has column timestamps outside "
+            f"[{t_min:.3f}, {t_max:.3f}]; clamping endpoint columns.",
+            UserWarning,
+            stacklevel=2,
+        )
+
+    R_cols, t_cols = trajectory.interpolate(ts_query, strict_bounds=(boundary_mode == "raise"))  # type: ignore[attr-defined]
 
     if layout == "col_major":
         # (n_cols, 64, 3): p_world[c, r] = R_cols[c] @ p_sensor[c, r] + t_cols[c]
@@ -268,12 +321,12 @@ def deskew_os1_scan(
     xyz_flat = xyz_world.reshape(n_pts, 3)
 
     if output_frame == "scan_pose":
-        T_inv = invert_se3(trajectory.poses[int(scan_index)])  # type: ignore[attr-defined]
+        T_inv = invert_se3(trajectory.poses[scan_i])  # type: ignore[attr-defined]
         xyz_flat = transform_points(T_inv, xyz_flat)
 
     if preserve_zero_returns and np.any(zero_mask):
         xyz_flat[zero_mask] = 0.0
 
     if pts.shape[1] > 3:
-        return np.column_stack([xyz_flat, pts[:, 3:]]).astype(points_os1.dtype, copy=False)
-    return xyz_flat.astype(points_os1.dtype, copy=False)
+        return np.column_stack([xyz_flat, pts[:, 3:]]).astype(out_dtype, copy=False)
+    return xyz_flat.astype(out_dtype, copy=False)

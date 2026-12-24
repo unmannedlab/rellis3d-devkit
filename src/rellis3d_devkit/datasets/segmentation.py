@@ -148,6 +148,7 @@ class Rellis3DLidarSegDataset:
         sensor: str = "os1",
         sequences: tuple[str, ...] | None = None,
         remap_to_contiguous: bool = True,
+        filter_zero_return_labels: bool = True,
         transform: Callable[[dict[str, Any]], dict[str, Any]] | None = None,
     ) -> None:
         if sensor not in ("os1", "vel"):
@@ -156,6 +157,7 @@ class Rellis3DLidarSegDataset:
         self.ontology = Ontology.load()
         self.sensor = sensor
         self.remap_to_contiguous = bool(remap_to_contiguous)
+        self.filter_zero_return_labels = bool(filter_zero_return_labels)
         self.transform = transform
         self.samples: list[dict[str, Any]] = []
 
@@ -183,6 +185,10 @@ class Rellis3DLidarSegDataset:
         lbl = load_semantickitti_label(s["label"]).astype(np.int64)
         if self.remap_to_contiguous:
             lbl = self.ontology.raw_to_contiguous(lbl)
+        if self.filter_zero_return_labels:
+            zero_mask = (pts[:, 0] == 0.0) & (pts[:, 1] == 0.0) & (pts[:, 2] == 0.0)
+            if np.any(zero_mask):
+                lbl = np.where(zero_mask, self.ontology.ignore_index, lbl)
         sample: dict[str, Any] = {
             "sequence": s["sequence"],
             "frame_id": s["frame_id"],

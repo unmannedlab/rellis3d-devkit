@@ -200,6 +200,14 @@ def test_downloader_part_magic_sharded_zipbomb_and_calib_hash(tmp_path: Path) ->
     with pytest.raises(RuntimeError, match="compression ratio"):
         extract_zip(bomb, tmp_path / "bomb_out")
 
+    # Duplicate normalized zip member rejected; aggregate ratio (120x) vs member ratio (300x) enforced
+    dup_zip = tmp_path / "dup.zip"
+    with zipfile.ZipFile(dup_zip, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("a/file.txt", b"first")
+        zf.writestr("a/./file.txt", b"second")
+    with pytest.raises(RuntimeError, match="Duplicate normalized"):
+        extract_zip(dup_zip, tmp_path / "dup_out")
+
     # Stale/tampered local calibration YAML is refreshed via SHA-256 comparison
     paths = DataPaths.resolve(tmp_path / "data")
     paths.calibration_dir.mkdir(parents=True)
@@ -346,3 +354,50 @@ def test_kitti_cam0_poses_ply_strict_depth_int32_and_strict_split(tmp_path: Path
         Rellis2DSegDataset(root=tmp_path, split_file=split_f, strict=True)
     ds_perm = Rellis2DSegDataset(root=tmp_path, split_file=split_f, strict=False)
     assert len(ds_perm) == 0 and len(ds_perm.skipped_entries) == 1
+
+
+def test_lidar_3d_eval_ghost_zero_returns_and_canonical_split_flags(tmp_path: Path) -> None:
+    ghost_keys = ["00000/000000", "00002/000000", "00002/000001", "00003/000000"]
+    gt_root = tmp_path / "gt"
+    pr_root = tmp_path / "pr"
+    pts_root = tmp_path / "pts"
+
+    for k in ghost_keys:
+        seq, fid = k.split("/")
+        for r in (gt_root, pr_root, pts_root):
+            (r / seq).mkdir(parents=True, exist_ok=True)
+        # 2 missing (0,0,0) ghost points labeled person (17), plus 2 valid grass (3) points
+        pts = np.array([[0.0, 0.0, 0.0, 0.0], [0.0, 0.0, 0.0, 0.0], [5.0, 0.0, 0.0, 1.0], [6.0, 1.0, 0.0, 1.0]], dtype="<f4")
+        gt_lbl = np.array([17, 17, 3, 3], dtype="<u4")
+        # Model correctly predicts void (0) on missing returns and grass (3) on valid returns
+        pr_lbl = np.array([0, 0, 3, 3], dtype="<u4")
+        pts.tofile(pts_root / seq / f"{fid}.bin")
+        gt_lbl.tofile(gt_root / seq / f"{fid}.label")
+        pr_lbl.tofile(pr_root / seq / f"{fid}.label")
+
+    # 1. Without points_dir and filter_zero_returns=True -> blocked from submittable certification!
+    res_blocked = evaluate_lidar_segmentation_dirs(pr_root, gt_root, expected_keys=ghost_keys, strict=True)
+    assert res_blocked["zero_return_filtered"] is False
+    assert res_blocked["ghost_scans_unfiltered"] == ghost_keys
+    assert res_blocked["submittable"] is False
+    assert res_blocked["split_verification_source"] == "caller_expected_keys"
+    assert res_blocked["canonical_split_match"] is False
+
+    # 2. With points_dir -> ghost (0,0,0) returns ignored -> perfect 1.0 mIoU on valid returns!
+    res_filt = evaluate_lidar_segmentation_dirs(
+        pr_root, gt_root, points_dir=pts_root, expected_keys=ghost_keys, strict=True
+    )
+    assert res_filt["evaluation_protocol"] == "xyz_zero_return_filtered"
+    assert res_filt["zero_return_filtered"] is True
+    assert res_filt["zero_return_points_ignored"] == 8
+    assert res_filt["ghost_nonzero_gt_points_ignored"] == 8
+    assert res_filt["metrics"]["mIoU"] == 1.0
+    assert res_filt["submittable"] is True
+
+    # 3. Legacy unfiltered mode explicitly reproduces historical label-only scoring
+    res_leg = evaluate_lidar_segmentation_dirs(
+        pr_root, gt_root, filter_zero_returns=False, expected_keys=ghost_keys, strict=True
+    )
+    assert res_leg["evaluation_protocol"] == "legacy_label_only"
+    assert res_leg["metrics"]["mIoU"] < 1.0
+    assert res_leg["submittable"] is True

@@ -170,42 +170,46 @@ def run_dataset_audit(data_root: str | Path | None = None) -> dict[str, Any]:
             )
         )
 
-    # 4. Official split presence & disjointness
-    split_sets: dict[str, set[str]] = {}
-    for sp_name in ("train.lst", "val.lst", "test.lst"):
-        p = paths.find_split_file(sp_name)
-        if p is not None:
-            split_sets[sp_name] = {
-                ln.strip().split()[0] for ln in p.read_text(encoding="utf-8").splitlines() if ln.strip()
-            }
-    if len(split_sets) == 3:
-        overlaps: dict[str, int] = {}
-        keys = sorted(split_sets)
-        for i in range(len(keys)):
-            for j in range(i + 1, len(keys)):
-                ov = split_sets[keys[i]] & split_sets[keys[j]]
-                if ov:
-                    overlaps[f"{keys[i]}&{keys[j]}"] = len(ov)
-        if overlaps:
-            checks.append(_check("split_disjointness", "FAIL", f"Split overlap detected: {overlaps}"))
+    # 4. Official split presence & disjointness (both 2D image splits and 3D LiDAR splits)
+    for check_name, file_names, label in [
+        ("split_disjointness", ("train.lst", "val.lst", "test.lst"), "image"),
+        ("lidar_split_disjointness", ("pt_train.lst", "pt_val.lst", "pt_test.lst"), "LiDAR"),
+    ]:
+        split_sets: dict[str, set[str]] = {}
+        for sp_name in file_names:
+            p = paths.find_split_file(sp_name)
+            if p is not None:
+                split_sets[sp_name] = {
+                    ln.strip().split()[0] for ln in p.read_text(encoding="utf-8").splitlines() if ln.strip()
+                }
+        if len(split_sets) == 3:
+            overlaps: dict[str, int] = {}
+            keys = sorted(split_sets)
+            for i in range(len(keys)):
+                for j in range(i + 1, len(keys)):
+                    ov = split_sets[keys[i]] & split_sets[keys[j]]
+                    if ov:
+                        overlaps[f"{keys[i]}&{keys[j]}"] = len(ov)
+            if overlaps:
+                checks.append(_check(check_name, "FAIL", f"{label} split overlap detected: {overlaps}"))
+            else:
+                checks.append(
+                    _check(
+                        check_name,
+                        "PASS",
+                        f"All official {label} train/val/test split lists present and strictly disjoint.",
+                        {k: len(v) for k, v in split_sets.items()},
+                    )
+                )
         else:
             checks.append(
                 _check(
-                    "split_disjointness",
-                    "PASS",
-                    "All official train/val/test split lists present and strictly disjoint.",
-                    {k: len(v) for k, v in split_sets.items()},
+                    check_name,
+                    "INCOMPLETE",
+                    f"Found {len(split_sets)}/3 official {label} split files ({', '.join(file_names)}).",
+                    {"found": sorted(split_sets.keys())},
                 )
             )
-    else:
-        checks.append(
-            _check(
-                "split_disjointness",
-                "INCOMPLETE",
-                f"Found {len(split_sets)}/3 official image split files (train.lst, val.lst, test.lst).",
-                {"found": sorted(split_sets.keys())},
-            )
-        )
 
     counts: dict[str, int] = {}
     for c in checks:

@@ -195,6 +195,8 @@ def create_mcp_server():
     def rellis3d_evaluate_seg_3d(
         pred_dir: str,
         gt_dir: str,
+        points_dir: str | None = None,
+        filter_zero_returns: bool = True,
         raw_gt_ids: bool = True,
         raw_pred_ids: bool = True,
         split_manifest: str | None = None,
@@ -202,9 +204,12 @@ def create_mcp_server():
     ) -> dict[str, Any]:
         """Evaluate predicted 3D SemanticKITTI `.label` files against RELLIS-3D LiDAR GT labels."""
         manifest_p = resolve_confined_path(split_manifest) if split_manifest is not None else None
+        points_p = resolve_confined_path(points_dir, check_descendants=True) if points_dir is not None else None
         return evaluate_lidar_segmentation_dirs(
             resolve_confined_path(pred_dir, check_descendants=True),
             resolve_confined_path(gt_dir, check_descendants=True),
+            points_dir=points_p,
+            filter_zero_returns=filter_zero_returns,
             raw_gt_ids=raw_gt_ids,
             raw_pred_ids=raw_pred_ids,
             split_manifest=manifest_p,

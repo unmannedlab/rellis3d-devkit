@@ -132,6 +132,22 @@ class Calibration:
         self.imu_time_offsets_ms: dict[str, float] = {
             k: float(v) for k, v in imu_meta.items() if isinstance(v, (int, float))
         }
+        diag_raw = imu_meta.get("per_sequence_timing_diagnostics_ms", {})
+        diag_seqs = diag_raw.get("sequences", {}) if isinstance(diag_raw, dict) else {}
+        self.timing_diagnostics_meta: dict[str, Any] = {
+            "sign_convention": str(diag_raw.get("sign_convention", "")),
+            "grid_step_ms": float(diag_raw.get("grid_step_ms", 5.0)),
+        } if isinstance(diag_raw, dict) and diag_raw else {}
+        self.all_sequence_timing_diagnostics_ms: dict[str, dict[str, float]] = {
+            str(sk): {str(mk): float(mv) for mk, mv in sv.items()}
+            for sk, sv in diag_seqs.items()
+            if isinstance(sv, dict)
+        }
+        self.sequence_timing_diagnostics_ms: dict[str, float] | None = (
+            dict(self.all_sequence_timing_diagnostics_ms[sequence])
+            if sequence is not None and sequence in self.all_sequence_timing_diagnostics_ms
+            else None
+        )
         if sequence is not None and "vectornav_imu" in raw_tfs:
             day_group = get_sequence(sequence).imu_day_group
             yaw_map = imu_meta.get("vn300_day_yaw_shift_deg", {})
@@ -321,4 +337,10 @@ class Calibration:
             "T_os1_nerian_left_xyz_m": self._T_anchor_sensor["nerian_left"][:3, 3].round(4).tolist(),
             "gps_lever_arm_os1_xyz_m": self.gps_lever_arm_os1_m.round(4).tolist(),
             "imu_time_offsets_ms": dict(self.imu_time_offsets_ms),
+            "sequence_timing_diagnostics_ms": (
+                dict(self.sequence_timing_diagnostics_ms)
+                if self.sequence_timing_diagnostics_ms is not None
+                else None
+            ),
+            "timing_diagnostics_meta": dict(self.timing_diagnostics_meta),
         }
