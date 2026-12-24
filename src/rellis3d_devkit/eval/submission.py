@@ -10,7 +10,11 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from rellis3d_devkit.eval.depth import MIN_OFFICIAL_DEPTH_COVERAGE_PCT
+from rellis3d_devkit.eval.depth import (
+    MIN_OFFICIAL_DEPTH_COVERAGE_PCT,
+    OFFICIAL_DEPTH_MAX_M,
+    OFFICIAL_DEPTH_MIN_M,
+)
 from rellis3d_devkit.eval.segmentation import (
     CANONICAL_DEPTH_SPLITS,
     CANONICAL_IMAGE_SPLITS,
@@ -207,7 +211,7 @@ def validate_report(
             errors.append(f"Invalid ISO-8601 timestamp_utc: {ts_raw!r}")
 
     task = data.get("task")
-    if task not in VALID_TASKS:
+    if not isinstance(task, str) or task not in VALID_TASKS:
         errors.append(f"Unsupported task '{task}'.")
 
     results = data.get("results")
@@ -286,8 +290,8 @@ def validate_report(
                 )
             if results.get("zero_return_filtered") is not True:
                 errors.append("Official 3D submission requires zero_return_filtered=True.")
-            if results.get("legacy_submittable") is True:
-                errors.append("Official 3D submission cannot have legacy_submittable=True.")
+            if results.get("legacy_submittable") is not False:
+                errors.append("Official 3D submission requires explicit legacy_submittable=False.")
             if results.get("ghost_scans_unfiltered"):
                 errors.append("Unfiltered startup ghost scans present; supply --points-dir for official 3D submission.")
 
@@ -304,12 +308,53 @@ def validate_report(
         cov = results.get("coverage_pct")
         if not _is_number(cov) or not (0.0 <= float(cov) <= 100.0):
             errors.append(f"coverage_pct out of [0, 100]: {cov!r}")
-        elif require_submittable:
-            # Never let an untrusted report JSON lower the official 95% coverage floor
-            req_cov = max(MIN_OFFICIAL_DEPTH_COVERAGE_PCT, float(results.get("min_coverage_pct_required", 95.0)))
-            if float(cov) < req_cov:
-                errors.append(f"coverage_pct {cov} < required {req_cov}.")
+        raw_req_cov = results.get("min_coverage_pct_required", MIN_OFFICIAL_DEPTH_COVERAGE_PCT)
+        if not _is_number(raw_req_cov) or not (0.0 <= float(raw_req_cov) <= 100.0):
+            errors.append(f"min_coverage_pct_required must be a finite number in [0, 100], got {raw_req_cov!r}")
+            req_cov = MIN_OFFICIAL_DEPTH_COVERAGE_PCT
+        else:
+            req_cov = max(MIN_OFFICIAL_DEPTH_COVERAGE_PCT, float(raw_req_cov))
+
         if require_submittable:
+            # Canonical depth evaluation range (1.5 m - 40.0 m)
+            min_d = results.get("min_depth_m")
+            max_d = results.get("max_depth_m")
+            if (
+                not _is_number(min_d)
+                or not _is_number(max_d)
+                or abs(float(min_d) - OFFICIAL_DEPTH_MIN_M) > 1e-6
+                or abs(float(max_d) - OFFICIAL_DEPTH_MAX_M) > 1e-6
+            ):
+                errors.append(
+                    f"Official depth submission requires canonical range "
+                    f"[{OFFICIAL_DEPTH_MIN_M}, {OFFICIAL_DEPTH_MAX_M}] m, got [{min_d!r}, {max_d!r}]."
+                )
+            # Reconcile exact unrounded pixel counts, coverage_ok, metrics.n, and 95% floor
+            tot_gt = results.get("total_gt_pixels")
+            tot_val = results.get("total_valid_pixels")
+            if results.get("coverage_ok") is not True:
+                errors.append("Official depth submission requires coverage_ok=True.")
+            if not _is_int(tot_gt) or tot_gt <= 0:
+                errors.append(f"total_gt_pixels must be integer > 0, got {tot_gt!r}")
+            if not _is_int(tot_val) or tot_val <= 0:
+                errors.append(f"total_valid_pixels must be integer > 0, got {tot_val!r}")
+            if _is_int(tot_gt) and tot_gt > 0 and _is_int(tot_val) and tot_val > 0:
+                if tot_val > tot_gt:
+                    errors.append(f"total_valid_pixels ({tot_val}) exceeds total_gt_pixels ({tot_gt}).")
+                if isinstance(m, dict) and _is_int(m.get("n")) and m["n"] != tot_val:
+                    errors.append(f"metrics.n ({m['n']}) != total_valid_pixels ({tot_val}).")
+                exact_cov = 100.0 * float(tot_val) / float(tot_gt)
+                if _is_number(cov) and abs(float(cov) - exact_cov) > 1e-3:
+                    errors.append(
+                        f"coverage_pct ({cov}) inconsistent with pixel counts ({tot_val}/{tot_gt} = {exact_cov:.4f}%)."
+                    )
+                if tot_val * 100 < 95 * tot_gt or (100.0 * float(tot_val) < req_cov * float(tot_gt)):
+                    errors.append(
+                        f"Exact pixel coverage {exact_cov:.6f}% ({tot_val}/{tot_gt}) < required {req_cov}%."
+                    )
+            elif _is_number(cov) and float(cov) < req_cov:
+                errors.append(f"coverage_pct {cov} < required {req_cov}.")
+
             _validate_canonical_split_fields(
                 results,
                 canonical_tables=(CANONICAL_DEPTH_SPLITS, CANONICAL_IMAGE_SPLITS),

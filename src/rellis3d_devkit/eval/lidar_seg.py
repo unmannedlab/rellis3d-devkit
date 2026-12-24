@@ -10,6 +10,7 @@ from typing import Any
 import numpy as np
 
 from rellis3d_devkit.eval.segmentation import (
+    CANONICAL_LIDAR_SPLIT_PAIRS,
     CANONICAL_LIDAR_SPLITS,
     ConfusionMatrix,
     classify_split_source,
@@ -54,7 +55,8 @@ def _extract_scan_identity(key: str) -> tuple[str | None, str | None, str]:
     (uses token-bounded sensor patterns so unrelated directories like ``development/`` are never
     misclassified as Velodyne).
     """
-    parts = Path(normalize_manifest_key(key)).parts
+    # Extract directly from already-normalized logical keys (do NOT strip a second suffix!).
+    parts = Path(str(key).strip().replace("\\", "/")).parts
     frame = parts[-1] if parts else key
     seq: str | None = None
     sensor: str | None = None
@@ -242,6 +244,7 @@ def evaluate_lidar_segmentation_dirs(
         expected_keys=expected_keys,
         resolved_keys=official_keys,
         canonical_splits=CANONICAL_LIDAR_SPLITS,
+        canonical_pairs=CANONICAL_LIDAR_SPLIT_PAIRS,
     )
     caller_split_complete = bool(
         official_keys is not None

@@ -532,23 +532,30 @@ def test_round3_submission_certification_and_audit_integrity(
     from rellis3d_devkit import run_dataset_audit
     from rellis3d_devkit.eval import (
         build_benchmark_report,
+        depth,
         lidar_seg,
         segmentation,
         submission,
         write_report,
     )
     from rellis3d_devkit.eval.segmentation import (
+        CANONICAL_DEPTH_SPLITS,
+        CANONICAL_IMAGE_SPLIT_PAIRS,
         CANONICAL_IMAGE_SPLITS,
+        CANONICAL_LIDAR_SPLIT_PAIRS,
         CANONICAL_LIDAR_SPLITS,
         load_manifest_pairs,
     )
     from rellis3d_devkit.registry import REGISTRY_DIR
 
     # 1. H1: Zero-ghost canonical split (like pt_val.lst) keeps submittable and legacy_submittable strictly exclusive!
-    # Independent sha256sum of 00000/os1_cloud_node_semantickitti_label_id/{000001,000002}
+    # Independent sha256sum of 00000/os1_cloud_node_semantickitti_label_id/{000001,000002} and their input-label pairs
     val_sha = "333e0a7a1249235324ff7d953c6de39f083bc60d8f15e0063f432ea8d04961ea"
+    val_pair_sha = "207dd83ad0a57b13e471c062a375f4ecc72d0e36c7d2626cee34bb751f06f190"
     mini_lidar_canon = {"mini_val.lst": (2, val_sha)}
+    mini_lidar_pairs = {"mini_val.lst": (2, val_pair_sha)}
     monkeypatch.setattr(lidar_seg, "CANONICAL_LIDAR_SPLITS", mini_lidar_canon)
+    monkeypatch.setattr(lidar_seg, "CANONICAL_LIDAR_SPLIT_PAIRS", mini_lidar_pairs)
     monkeypatch.setattr(submission, "CANONICAL_LIDAR_SPLITS", mini_lidar_canon)
 
     gt3 = tmp_path / "gt3"
@@ -588,11 +595,58 @@ def test_round3_submission_certification_and_audit_integrity(
     ok3, errs3 = validate_report(rep3_ok, require_submittable=True)
     assert ok3 and not errs3
 
+    # M4: Corrupted 2-column manifests (swapped input-label pairs, duplicate input, extra 3rd token)
+    # MUST fail canonical manifest certification even when label keys are identical!
+    for bad_name, bad_body in [
+        (
+            "swap_pair.lst",
+            (
+                "00000/os1_cloud_node_kitti_bin/000002.bin 00000/os1_cloud_node_semantickitti_label_id/000001.label\n"
+                "00000/os1_cloud_node_kitti_bin/000001.bin 00000/os1_cloud_node_semantickitti_label_id/000002.label\n"
+            ),
+        ),
+        (
+            "dup_input.lst",
+            (
+                "00000/os1_cloud_node_kitti_bin/000001.bin 00000/os1_cloud_node_semantickitti_label_id/000001.label\n"
+                "00000/os1_cloud_node_kitti_bin/000001.bin 00000/os1_cloud_node_semantickitti_label_id/000002.label\n"
+            ),
+        ),
+        (
+            "three_tok.lst",
+            (
+                "00000/os1_cloud_node_kitti_bin/000001.bin EXTRA 00000/os1_cloud_node_semantickitti_label_id/000001.label\n"
+                "00000/os1_cloud_node_kitti_bin/000002.bin 00000/os1_cloud_node_semantickitti_label_id/000002.label\n"
+            ),
+        ),
+    ]:
+        bm = tmp_path / bad_name
+        bm.write_text(bad_body, encoding="utf-8")
+        res_bad_m = evaluate_lidar_segmentation_dirs(pr3, gt3, points_dir=pt3, split_manifest=bm, strict=True)
+        assert res_bad_m["canonical_split_match"] is False and res_bad_m["submittable"] is False
+
+    # M3: Double suffix cloud (`000001.label.bin`) must NOT resolve for logical key `000001`!
+    pt3_dbl = tmp_path / "pt3_dbl"
+    (pt3_dbl / "00000" / "os1_cloud_node_kitti_bin").mkdir(parents=True)
+    np.ones((2, 4), dtype="<f4").tofile(pt3_dbl / "00000" / "os1_cloud_node_kitti_bin" / "000001.label.bin")
+    np.ones((2, 4), dtype="<f4").tofile(pt3_dbl / "00000" / "os1_cloud_node_kitti_bin" / "000002.bin")
+    with pytest.raises(ValueError, match="Missing `.bin` point cloud"):
+        evaluate_lidar_segmentation_dirs(pr3, gt3, points_dir=pt3_dbl, split_manifest=m_val, strict=True)
+
     # Genuine 2D canonical submittable=True passes validate_report!
     img_sha = "79755391ec9bcaf241d248134f536249863248b2c4277f30ab533da089a5c2c3"
+    img_pair_sha = "b44fa0015a8523203270f7f25a3e15e5544049ac205156e2bdd21ba04e3cea12"
+    depth_sha = "d063478752a63aee80f2e385f4160793d266cf8ad161107aef2895bb31d6ccb7"
     mini_img_canon = {"mini_img.lst": (2, img_sha)}
+    mini_img_pairs = {"mini_img.lst": (2, img_pair_sha)}
+    mini_depth_canon = {"mini_img.lst": (2, depth_sha)}
     monkeypatch.setattr(segmentation, "CANONICAL_IMAGE_SPLITS", mini_img_canon)
+    monkeypatch.setattr(segmentation, "CANONICAL_IMAGE_SPLIT_PAIRS", mini_img_pairs)
+    monkeypatch.setattr(depth, "CANONICAL_IMAGE_SPLITS", mini_img_canon)
+    monkeypatch.setattr(depth, "CANONICAL_IMAGE_SPLIT_PAIRS", mini_img_pairs)
+    monkeypatch.setattr(depth, "CANONICAL_DEPTH_SPLITS", mini_depth_canon)
     monkeypatch.setattr(submission, "CANONICAL_IMAGE_SPLITS", mini_img_canon)
+    monkeypatch.setattr(submission, "CANONICAL_DEPTH_SPLITS", mini_depth_canon)
     gt2 = tmp_path / "gt2"
     pr2 = tmp_path / "pr2"
     for fid in ("f0", "f1"):
@@ -612,9 +666,142 @@ def test_round3_submission_certification_and_audit_integrity(
     ok2, errs2 = validate_report(rep2_ok, require_submittable=True)
     assert ok2 and not errs2
 
-    # 2. H2: Forged reports with faked booleans, wrong count, wrong digest, legacy protocol, or lowered depth floor rejected!
+    # M2 + H1 + Claude Medium (Depth): official `.lst` manifest auto-translates to native `pylon_camera_node_depth/`,
+    # enforces canonical 1.5-40 m range, and enforces UNROUNDED 95% coverage!
+    gtd = tmp_path / "gtd_nat"
+    prd = tmp_path / "prd_nat"
+    for fid in ("f0", "f1"):
+        (gtd / "00000" / "pylon_camera_node_depth").mkdir(parents=True, exist_ok=True)
+        (prd / "00000" / "pylon_camera_node_depth").mkdir(parents=True, exist_ok=True)
+        save_depth_png16(gtd / "00000" / "pylon_camera_node_depth" / f"{fid}.png", np.full((100, 100), 10.0, dtype=np.float32))
+        save_depth_png16(prd / "00000" / "pylon_camera_node_depth" / f"{fid}.png", np.full((100, 100), 10.1, dtype=np.float32))
+    res_d_ok = evaluate_depth_dirs(prd, gtd, split_manifest=m_img, strict=True)
+    assert res_d_ok["canonical_split_match"] is True and res_d_ok["submittable"] is True
+    rep_d_ok = write_report(build_benchmark_report("depth_estimation", res_d_ok, method_name="okd"), tmp_path / "okd.json")
+    ok_dok, errs_dok = validate_report(rep_d_ok, require_submittable=True)
+    assert ok_dok and not errs_dok
+
+    # Non-canonical range (max_depth_m=5.0) cannot be submittable!
+    res_d_rng = evaluate_depth_dirs(prd, gtd, split_manifest=m_img, max_depth_m=5.0, strict=True)
+    assert res_d_rng["submittable"] is False
+
+    # Unrounded coverage 94.995% (18999 / 20000) rounds to 94.9950%, or 94.99995% rounds to 95.0% ->
+    # test exact 18999/20000 and 1,899,999/2,000,000 (94.99995% rounds to 95.0000%!) -> MUST be submittable=False!
+    gtd_r = tmp_path / "gtd_round"
+    prd_r = tmp_path / "prd_round"
+    for fid_idx, fid in enumerate(("f0", "f1")):
+        (gtd_r / "00000" / "pylon_camera_node_depth").mkdir(parents=True, exist_ok=True)
+        (prd_r / "00000" / "pylon_camera_node_depth").mkdir(parents=True, exist_ok=True)
+        gt_arr = np.full((1000, 1081), 10.0, dtype=np.float32)
+        pr_arr = np.full((1000, 1081), 10.0, dtype=np.float32)
+        if fid_idx == 0:
+            # 108,101 invalid out of 2,162,000 total -> 2,053,899/2,162,000 = 94.9999537% (rounds to 95.0!)
+            pr_arr.ravel()[:108_101] = 0.0
+        save_depth_png16(gtd_r / "00000" / "pylon_camera_node_depth" / f"{fid}.png", gt_arr)
+        save_depth_png16(prd_r / "00000" / "pylon_camera_node_depth" / f"{fid}.png", pr_arr)
+    res_d_rnd = evaluate_depth_dirs(prd_r, gtd_r, split_manifest=m_img, strict=True)
+    assert res_d_rnd["coverage_pct"] == 95.0  # rounded display
+    assert res_d_rnd["total_valid_pixels"] == 2_053_899 and res_d_rnd["total_gt_pixels"] == 2_162_000
+    assert res_d_rnd["submittable"] is False  # exact unrounded check blocks!
+
+    # 2. H2 + M1 + L1 + L5: Forged reports rejected cleanly without crashes!
     monkeypatch.setattr(submission, "CANONICAL_IMAGE_SPLITS", CANONICAL_IMAGE_SPLITS)
     monkeypatch.setattr(submission, "CANONICAL_LIDAR_SPLITS", CANONICAL_LIDAR_SPLITS)
+    monkeypatch.setattr(submission, "CANONICAL_DEPTH_SPLITS", CANONICAL_DEPTH_SPLITS)
+    monkeypatch.setattr(segmentation, "CANONICAL_IMAGE_SPLIT_PAIRS", CANONICAL_IMAGE_SPLIT_PAIRS)
+    monkeypatch.setattr(lidar_seg, "CANONICAL_LIDAR_SPLIT_PAIRS", CANONICAL_LIDAR_SPLIT_PAIRS)
+
+    # Separate count-mismatch test with VALID canonical SHA-256 (Claude L5)
+    forged_2d_cnt = build_benchmark_report(
+        "semantic_segmentation_2d",
+        {
+            "task": "semantic_segmentation_2d",
+            "strict": True,
+            "submittable": True,
+            "official_split_verified": True,
+            "canonical_split_match": True,
+            "caller_split_complete": True,
+            "canonical_split_name": "test.lst",
+            "split_keyset_sha256": CANONICAL_IMAGE_SPLITS["test.lst"][1],
+            "num_gt_frames": 1,
+            "num_evaluated_frames": 1,
+            "missing_predictions": 0,
+            "extra_predictions": 0,
+            "metrics": {"mIoU": 0.99, "total_evaluated_pixels": 16, "invalid_prediction_pixels": 0},
+        },
+        method_name="forged2d_cnt",
+    )
+    ok_fc, errs_fc = validate_report(write_report(forged_2d_cnt, tmp_path / "forged2d_cnt.json"), require_submittable=True)
+    assert not ok_fc and any("canonical test.lst count 1672" in e for e in errs_fc)
+
+    # M1: Omitted / non-boolean legacy_submittable rejected on official 3D report
+    for bad_leg in (None, 1, "false", True):
+        forged_3d = build_benchmark_report(
+            "semantic_segmentation_3d",
+            {
+                "task": "semantic_segmentation_3d",
+                "strict": True,
+                "submittable": True,
+                **({"legacy_submittable": bad_leg} if bad_leg is not None else {}),
+                "evaluation_protocol": "xyz_zero_return_filtered",
+                "zero_return_filtered": True,
+                "ghost_scans_unfiltered": [],
+                "official_split_verified": True,
+                "canonical_split_match": True,
+                "caller_split_complete": True,
+                "canonical_split_name": "pt_val.lst",
+                "split_keyset_sha256": CANONICAL_LIDAR_SPLITS["pt_val.lst"][1],
+                "num_gt_scans": 2413,
+                "num_evaluated_scans": 2413,
+                "missing_predictions": 0,
+                "extra_predictions": 0,
+                "metrics": {"mIoU": 0.9, "total_evaluated_points": 1000, "invalid_prediction_points": 0},
+            },
+            method_name="forged3d_leg",
+        )
+        ok_l, errs_l = validate_report(write_report(forged_3d, tmp_path / "f3d_leg.json"), require_submittable=True)
+        assert not ok_l and any("explicit legacy_submittable=False" in e for e in errs_l)
+
+    # H1 + L1: Depth validator reconciles pixel counts, rejects non-canonical range, and never crashes on bad types
+    forged_depth_counts = build_benchmark_report(
+        "depth_estimation",
+        {
+            "task": "depth_estimation",
+            "strict": True,
+            "submittable": True,
+            "official_split_verified": True,
+            "canonical_split_match": True,
+            "caller_split_complete": True,
+            "coverage_ok": False,
+            "canonical_split_name": "test.lst",
+            "split_keyset_sha256": CANONICAL_DEPTH_SPLITS["test.lst"][1],
+            "num_gt_frames": 1672,
+            "num_evaluated_frames": 1672,
+            "missing_predictions": 0,
+            "extra_predictions": 0,
+            "min_depth_m": 1.5,
+            "max_depth_m": 1.6,
+            "min_coverage_pct_required": None,
+            "coverage_pct": 100.0,
+            "total_gt_pixels": 2_000_000,
+            "total_valid_pixels": 500,
+            "metrics": {"n": 500, "mae_m": 0.1, "rmse_m": 0.2},
+        },
+        method_name="forged_depth_counts",
+    )
+    ok_fdc, errs_fdc = validate_report(
+        write_report(forged_depth_counts, tmp_path / "forged_depth_counts.json"), require_submittable=True
+    )
+    assert not ok_fdc
+    assert any("canonical range" in e for e in errs_fdc)
+    assert any("min_coverage_pct_required" in e for e in errs_fdc)
+    assert any("inconsistent with pixel counts" in e for e in errs_fdc)
+
+    # Malformed list task returns (False, errors) instead of crashing with TypeError
+    bad_task_p = tmp_path / "bad_task.json"
+    bad_task_p.write_text(json.dumps({"task": ["bad"], "results": {}}), encoding="utf-8")
+    ok_bt, errs_bt = validate_report(bad_task_p, require_submittable=False)
+    assert not ok_bt and any("Unsupported task" in e for e in errs_bt)
 
     forged_2d = build_benchmark_report(
         "semantic_segmentation_2d",
@@ -722,3 +909,10 @@ def test_round3_submission_certification_and_audit_integrity(
     assert cal_custom.sequence == "00000"
     assert cal_custom.sequence_timing_diagnostics_ms == {"os1_header_minus_cam_ms": 99.5}
     assert cal_custom.timing_diagnostics_meta["timestamp_reference"] == "custom_ref"
+
+    # Malformed custom timing_diagnostics (null sequences / null grid_step_ms) must not crash
+    bad_timing = dict(base_data)
+    bad_timing["timing_diagnostics"] = {"sequences": None, "grid_step_ms": None}
+    cal_bad_t = Calibration(bad_timing, sequence="0")
+    assert cal_bad_t.sequence_timing_diagnostics_ms is None
+    assert cal_bad_t.timing_diagnostics_meta["grid_step_ms"] == 5.0

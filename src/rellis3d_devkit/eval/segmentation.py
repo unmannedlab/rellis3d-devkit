@@ -188,23 +188,42 @@ def classify_split_source(
     expected_keys: Iterable[str] | None,
     resolved_keys: set[str] | None,
     canonical_splits: dict[str, tuple[int, str]],
+    canonical_pairs: dict[str, tuple[int, str]] | None = None,
 ) -> tuple[str, str | None, bool, str | None]:
-    """Distinguish canonical official RELLIS-3D split manifests (verified by exact key-set SHA-256)
-    from custom manifests or caller key lists.
+    """Distinguish canonical official RELLIS-3D split manifests (verified by exact key-set and
+    input-label pair SHA-256) from custom manifests or caller key lists.
     """
     keyset_sha = compute_keyset_sha256(resolved_keys) if resolved_keys else None
     if split_manifest is not None:
+        if resolved_keys is None:
+            return "custom_manifest", None, False, keyset_sha
+        pair_count: int | None = None
+        pair_sha: str | None = None
+        if canonical_pairs is not None:
+            try:
+                _in_k, _lbl_k, pairs = load_manifest_pairs(split_manifest)
+            except (OSError, UnicodeDecodeError, ValueError):
+                return "custom_manifest", None, False, keyset_sha
+            pair_count = len(pairs)
+            pair_sha = compute_keyset_sha256(f"{ik}\t{lk}" for ik, lk in pairs)
+
+        def _matches(cname: str, exp_n: int, exp_sha: str) -> bool:
+            if len(resolved_keys) != exp_n or keyset_sha != exp_sha:
+                return False
+            if canonical_pairs is not None:
+                pspec = canonical_pairs.get(cname)
+                if pspec is None or pair_count != pspec[0] or pair_sha != pspec[1]:
+                    return False
+            return True
+
         name = Path(split_manifest).name
         spec = canonical_splits.get(name)
-        if spec is not None and resolved_keys is not None:
-            exp_n, exp_sha = spec
-            if len(resolved_keys) == exp_n and keyset_sha == exp_sha:
-                return "canonical_official_manifest", name, True, keyset_sha
-        # Also allow matching by exact key-set digest even if manifest file was renamed
-        if resolved_keys is not None:
-            for cname, (exp_n, exp_sha) in canonical_splits.items():
-                if len(resolved_keys) == exp_n and keyset_sha == exp_sha:
-                    return "canonical_official_manifest", cname, True, keyset_sha
+        if spec is not None and _matches(name, spec[0], spec[1]):
+            return "canonical_official_manifest", name, True, keyset_sha
+        # Also allow matching by exact key-set + pair digest even if manifest file was renamed
+        for cname, (exp_n, exp_sha) in canonical_splits.items():
+            if _matches(cname, exp_n, exp_sha):
+                return "canonical_official_manifest", cname, True, keyset_sha
         return "custom_manifest", None, False, keyset_sha
     if expected_keys is not None:
         if resolved_keys is not None:
@@ -316,6 +335,7 @@ def evaluate_segmentation_dirs(
         expected_keys=expected_keys,
         resolved_keys=official_keys,
         canonical_splits=CANONICAL_IMAGE_SPLITS,
+        canonical_pairs=CANONICAL_IMAGE_SPLIT_PAIRS,
     )
     caller_split_complete = bool(
         official_keys is not None

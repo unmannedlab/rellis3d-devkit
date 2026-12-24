@@ -141,14 +141,29 @@ class Calibration:
             diag_raw = yaml.safe_load(diag_path.read_text(encoding="utf-8"))
         else:
             diag_raw = {}
-        diag_seqs = diag_raw.get("sequences", {}) if isinstance(diag_raw, dict) else {}
-        self.timing_diagnostics_meta: dict[str, Any] = {
-            "timestamp_reference": str(diag_raw.get("timestamp_reference", "")),
-            "sign_convention": str(diag_raw.get("sign_convention", "")),
-            "grid_step_ms": float(diag_raw.get("grid_step_ms", 5.0)),
-        } if isinstance(diag_raw, dict) and diag_raw else {}
+        raw_seqs = diag_raw.get("sequences") if isinstance(diag_raw, dict) else None
+        diag_seqs = raw_seqs if isinstance(raw_seqs, dict) else {}
+        raw_grid = diag_raw.get("grid_step_ms", 5.0) if isinstance(diag_raw, dict) else 5.0
+        grid_step_val = (
+            float(raw_grid)
+            if isinstance(raw_grid, (int, float)) and not isinstance(raw_grid, bool)
+            else 5.0
+        )
+        self.timing_diagnostics_meta: dict[str, Any] = (
+            {
+                "timestamp_reference": str(diag_raw.get("timestamp_reference") or ""),
+                "sign_convention": str(diag_raw.get("sign_convention") or ""),
+                "grid_step_ms": grid_step_val,
+            }
+            if isinstance(diag_raw, dict) and diag_raw
+            else {}
+        )
         self.all_sequence_timing_diagnostics_ms: dict[str, dict[str, float]] = {
-            str(sk): {str(mk): float(mv) for mk, mv in sv.items()}
+            str(sk): {
+                str(mk): float(mv)
+                for mk, mv in sv.items()
+                if isinstance(mv, (int, float)) and not isinstance(mv, bool)
+            }
             for sk, sv in diag_seqs.items()
             if isinstance(sv, dict)
         }

@@ -10,6 +10,7 @@ import numpy as np
 
 from rellis3d_devkit.eval.segmentation import (
     CANONICAL_DEPTH_SPLITS,
+    CANONICAL_IMAGE_SPLIT_PAIRS,
     CANONICAL_IMAGE_SPLITS,
     classify_split_source,
     load_manifest_keys,
@@ -18,6 +19,8 @@ from rellis3d_devkit.eval.segmentation import (
 from rellis3d_devkit.io.depth import load_depth_png16
 
 DEFAULT_RANGE_EDGES: tuple[float, ...] = (0.5, 1.5, 5.0, 10.0, 20.0, 40.0, 65.5)
+OFFICIAL_DEPTH_MIN_M: float = 1.5
+OFFICIAL_DEPTH_MAX_M: float = 40.0
 MIN_OFFICIAL_DEPTH_COVERAGE_PCT: float = 95.0
 
 
@@ -133,7 +136,21 @@ def evaluate_depth_dirs(
 
     official_keys: set[str] | None = None
     if split_manifest is not None:
-        official_keys = load_manifest_keys(split_manifest)
+        raw_manifest_keys = load_manifest_keys(split_manifest)
+        # Official Basler `.lst` manifests store `/pylon_camera_node_label_id/` keys while native
+        # RELLIS-3D depth directories use `/pylon_camera_node_depth/`. Translate automatically when
+        # `gt_dir` uses native depth paths so `--split-manifest test.lst` works out of the box.
+        if (
+            any("/pylon_camera_node_label_id/" in k for k in raw_manifest_keys)
+            and any("/pylon_camera_node_depth/" in k for k in gt_map)
+            and not any("/pylon_camera_node_label_id/" in k for k in gt_map)
+        ):
+            official_keys = {
+                k.replace("/pylon_camera_node_label_id/", "/pylon_camera_node_depth/")
+                for k in raw_manifest_keys
+            }
+        else:
+            official_keys = raw_manifest_keys
     elif expected_keys is not None:
         official_keys = {normalize_manifest_key(k) for k in expected_keys}
 
@@ -191,12 +208,14 @@ def evaluate_depth_dirs(
         overall = {"n": 0}
         by_range = {}
 
-    # Match canonical official Basler splits (either depth-folder keys or label-folder keys)
+    # Match canonical official Basler splits (either native depth-folder keys or label-folder keys;
+    # when a 2-column `.lst` manifest is supplied, full canonical input-label pair integrity is required).
     split_source, canonical_name, canonical_match, keyset_sha = classify_split_source(
         split_manifest=split_manifest,
         expected_keys=expected_keys,
         resolved_keys=official_keys,
         canonical_splits=CANONICAL_DEPTH_SPLITS,
+        canonical_pairs=CANONICAL_IMAGE_SPLIT_PAIRS if split_manifest is not None else None,
     )
     if not canonical_match:
         split_source_img, canonical_name_img, canonical_match_img, keyset_sha_img = classify_split_source(
@@ -204,6 +223,7 @@ def evaluate_depth_dirs(
             expected_keys=expected_keys,
             resolved_keys=official_keys,
             canonical_splits=CANONICAL_IMAGE_SPLITS,
+            canonical_pairs=CANONICAL_IMAGE_SPLIT_PAIRS if split_manifest is not None else None,
         )
         if canonical_match_img:
             split_source, canonical_name, canonical_match, keyset_sha = (
@@ -220,10 +240,23 @@ def evaluate_depth_dirs(
         and evaluated == len(official_keys)
     )
     official_verified = bool(canonical_match and caller_split_complete)
+    # Enforce coverage strictly on UNROUNDED pixel counts (never rounded pooled_cov!)
     effective_min_cov = max(MIN_OFFICIAL_DEPTH_COVERAGE_PCT, float(min_coverage_pct))
-    coverage_ok = bool(total_gt_px > 0 and pooled_cov >= float(min_coverage_pct))
-    official_coverage_ok = bool(total_gt_px > 0 and pooled_cov >= effective_min_cov)
-    submittable = bool(strict and official_verified and official_coverage_ok and overall.get("n", 0) > 0)
+    coverage_ok = bool(
+        total_gt_px > 0 and (100.0 * float(total_valid_px) >= float(min_coverage_pct) * float(total_gt_px))
+    )
+    official_coverage_ok = bool(
+        total_gt_px > 0
+        and (total_valid_px * 100 >= 95 * total_gt_px)
+        and (100.0 * float(total_valid_px) >= effective_min_cov * float(total_gt_px))
+    )
+    official_range_ok = bool(
+        abs(float(min_depth_m) - OFFICIAL_DEPTH_MIN_M) < 1e-6
+        and abs(float(max_depth_m) - OFFICIAL_DEPTH_MAX_M) < 1e-6
+    )
+    submittable = bool(
+        strict and official_verified and official_coverage_ok and official_range_ok and overall.get("n", 0) > 0
+    )
     return {
         "task": "depth_estimation",
         "strict": bool(strict),
