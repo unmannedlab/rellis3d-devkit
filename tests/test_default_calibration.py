@@ -1,4 +1,4 @@
-"""The 2026-12-24 calibration is the default, but released depth keeps the one it was rendered with."""
+"""The 2026-12-24b calibration is the default, but released depth keeps the one it was rendered with."""
 
 from __future__ import annotations
 
@@ -32,10 +32,26 @@ def _ply_xyz(path: Path) -> np.ndarray:
 
 
 def test_versions() -> None:
-    assert Calibration.load().version == "2026-12-24"
-    assert Calibration.for_sequence("00003").version == "2026-12-24"
+    assert Calibration.load().version == "2026-12-24b"
+    assert Calibration.for_sequence("00003").version == "2026-12-24b"
     assert Calibration.for_released_depth().version == "2026-12-22"
     assert Calibration.for_released_depth("3").sequence == "00003"
+
+
+def test_imu_rotations_are_measured_against_lidar_motion() -> None:
+    """2026-12-24b: the Ouster IMU rotation is measured, not assumed axis-aligned; position unchanged."""
+    cal = Calibration.load()
+    nominal = np.diag([-1.0, -1.0, 1.0])  # Ouster IMU axes as the LiDAR axes turned 180 deg about z
+    T = cal.get_transform("os1_lidar", "os1_imu")
+    cos_off = (np.trace(T[:3, :3] @ nominal.T) - 1.0) / 2.0
+    off_deg = np.degrees(np.arccos(np.clip(cos_off, -1.0, 1.0)))
+    assert 0.55 < off_deg < 0.75
+    np.testing.assert_allclose(T[:3, 3], [-0.006253, 0.011775, -0.028535], atol=1e-9)
+    # the other two IMU rotations were re-measured the same way and must still be proper rotations
+    for frame in ("vectornav_imu", "warthog_imu"):
+        R = cal.get_transform("os1_lidar", frame)[:3, :3]
+        assert abs(np.linalg.det(R) - 1.0) < 1e-9
+        np.testing.assert_allclose(R.T @ R, np.eye(3), atol=1e-9)
 
 
 def test_ply_uses_the_calibration_the_depth_was_rendered_with(sequence: RellisSequence, tmp_path: Path) -> None:
@@ -49,7 +65,7 @@ def test_ply_uses_the_calibration_the_depth_was_rendered_with(sequence: RellisSe
     np.testing.assert_allclose(_ply_xyz(out), expected, atol=1e-4)
 
 
-@pytest.mark.parametrize(("include_depth", "version"), [(True, "2026-12-22"), (False, "2026-12-24")])
+@pytest.mark.parametrize(("include_depth", "version"), [(True, "2026-12-22"), (False, "2026-12-24b")])
 def test_kitti_calib_matches_the_exported_data(
     sequence: RellisSequence, tmp_path: Path, include_depth: bool, version: str
 ) -> None:

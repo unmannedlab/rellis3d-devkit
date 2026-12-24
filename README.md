@@ -10,7 +10,7 @@ Pure-Python SDK, official benchmark evaluation suite (2D, 3D LiDAR, Stereo/RGB-D
 ## Installation
 
 ```bash
-# Core SDK (HF downloader, 2026-12-24 calibration, 20-class ontology, 16-bit depth I/O, eval & audit CLI)
+# Core SDK (HF downloader, 2026-12-24b calibration, 20-class ontology, 16-bit depth I/O, eval & audit CLI)
 pip install git+https://github.com/unmannedlab/rellis3d-devkit.git
 
 # Recommended extras
@@ -25,7 +25,7 @@ pip install "rellis3d-devkit[all] @ git+https://github.com/unmannedlab/rellis3d-
 ## Quickstart CLI
 
 ```bash
-# 1. Inspect sequences (00000-00004), 2026-12-24 calibration, and Hugging Face packages
+# 1. Inspect sequences (00000-00004), 2026-12-24b calibration, and Hugging Face packages
 rellis3d-devkit info
 rellis3d-devkit info 00000
 

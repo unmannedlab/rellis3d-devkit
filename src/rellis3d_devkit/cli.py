@@ -73,7 +73,7 @@ def cmd_info(
     sequence: str | None = typer.Argument(None, help="Optional sequence ID (00000..00004)."),
     as_json: bool = typer.Option(False, "--json", help="Emit machine-readable JSON."),
 ) -> None:
-    """Inspect RELLIS-3D sequences, 2026-12-24 calibration, packages, and ontology."""
+    """Inspect RELLIS-3D sequences, 2026-12-24b calibration, packages, and ontology."""
     if sequence is not None:
         meta = get_sequence(sequence)
         calib = Calibration.for_sequence(meta.name)
@@ -107,7 +107,7 @@ def cmd_info(
         )
         return
 
-    typer.echo(f"RELLIS-3D Dataset — {len(seqs)} sequences (20-class ontology, 2026-12-24 calibration):")
+    typer.echo(f"RELLIS-3D Dataset — {len(seqs)} sequences (20-class ontology, 2026-12-24b calibration):")
     for s in seqs:
         typer.echo(
             f"  [{s.name}] {s.recording_date} ({s.site:12s}) "
@@ -347,7 +347,7 @@ def cmd_export_kitti(
     undistort: bool = typer.Option(True, "--undistort/--raw-distorted"),
     overwrite: bool = typer.Option(False),
 ) -> None:
-    """Export sequence to KITTI directory structure (2026-12-22 calibration with depth, 2026-12-24 with --no-depth)."""
+    """Export sequence to KITTI directory structure (2026-12-22 calibration with depth, 2026-12-24b with --no-depth)."""
     seq = RellisSequence(sequence, root=root, seq_dir=seq_dir)
     res = export_kitti_sequence(
         seq,

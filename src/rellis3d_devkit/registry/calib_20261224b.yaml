@@ -1,8 +1,10 @@
-version: '2026-12-24'
+version: 2026-12-24b
 anchor: os1_lidar
 notes: 'Estimated from all five driving sequences with motion compensation and per-sensor clocks; Basler lens from 70 checkerboard images. Transforms are T_anchor_sensor
-  (p_os1 = T @ p_sensor). NOT re-measured, carried over from 2026-12-22: positions of vectornav_imu and warthog_imu, and the whole stereo block. nerian_right follows
-  from nerian_left and the stereo block. The 2026-12-22 depth maps were rendered with calib_20261222.yaml and must be back-projected with that file.'
+  (p_os1 = T @ p_sensor). Differs from 2026-12-24 only in the rotations of os1_imu, vectornav_imu and warthog_imu, now measured against the motion of the LiDAR itself
+  (1 s intervals, five sequences) instead of assuming the Ouster IMU axes are the LiDAR axes turned exactly 180 deg about z; see imu_rotation_change_deg. NOT re-measured,
+  carried over from 2026-12-22: positions of vectornav_imu and warthog_imu, and the whole stereo block. nerian_right follows from nerian_left and the stereo block.
+  The 2026-12-22 depth maps were rendered with calib_20261222.yaml and must be back-projected with that file.'
 transforms_T_anchor_sensor:
   os1_lidar:
   - [1.0, 0.0, 0.0, 0.0]
@@ -30,19 +32,19 @@ transforms_T_anchor_sensor:
   - [-0.00654864903252797, -0.9999471333883655, 0.007927523209638004, -0.343395759]
   - [0.0, 0.0, 0.0, 1.0]
   os1_imu:
-  - [-1.0, 0.0, 0.0, -0.006253]
-  - [0.0, -1.0, 0.0, 0.011775]
-  - [0.0, 0.0, 1.0, -0.028535]
+  - [-0.9999460553639974, 0.006830455575737205, 0.007825039208173077, -0.006253]
+  - [-0.006860859674706254, -0.9999689937197619, -0.0038652559567214275, 0.011775]
+  - [0.007798395123713272, -0.003918733942851902, 0.9999619135536012, -0.028535]
   - [0.0, 0.0, 0.0, 1.0]
   vectornav_imu:
-  - [-0.9998713188257051, 0.0005183242892995399, -0.016033624969922177, 0.413367768]
-  - [0.0006056987038216711, 0.9999849920442855, -0.005445072568027662, 0.017728939]
-  - [0.016030562024619697, -0.005454083435557751, -0.9998566267495819, -0.099865065]
+  - [-0.9997006338808208, -0.0030965824799401953, -0.02427043047064106, 0.413367768]
+  - [-0.0030873825480429553, 0.999995147277532, -0.00041652177475512273, 0.017728939]
+  - [0.02427160248700803, -0.0003414649787790661, -0.9997053429458005, -0.099865065]
   - [0.0, 0.0, 0.0, 1.0]
   warthog_imu:
-  - [-0.9996772502208154, -0.02282043305011503, 0.011163477341514525, -0.060543008]
-  - [0.022937240947803323, -0.9996822927780782, 0.01044971213323956, 0.030897694]
-  - [0.010921463668011664, 0.010702398860553373, 0.9998830833102333, -0.038565193]
+  - [-0.999666452836425, -0.016503535359391763, 0.019864953915901148, -0.060543008]
+  - [0.016641785507177622, -0.9998382942861145, 0.006814415174237792, 0.030897694]
+  - [0.019749279697565257, 0.007142730547563592, 0.9997794493545826, -0.038565193]
   - [0.0, 0.0, 0.0, 1.0]
 cameras:
   pylon_camera:
@@ -88,3 +90,9 @@ clock:
   stamp_late_ms: {os1_imu: 0.0, velodyne_last_point: 1.1, pylon_camera: -1.5, nerian: -1.5, vectornav_imu: 10.5, vectornav_position: 12.5, warthog_imu: 26.9}
   os1_cloud_stamp: first column (start of sweep)
   velodyne_cloud_stamp: last packet (end of sweep)
+imu_rotation_change_deg:
+  meaning: rotation vector (Ouster x, y, z) that turns the 2026-12-24 rotation into this one
+  os1_imu: [0.223, 0.448, 0.392]
+  vectornav_imu: [0.292, 0.473, 0.206]
+  warthog_imu: [0.214, 0.502, 0.358]
+  uncertainty_deg: about 0.05 on every axis for os1_imu and warthog_imu; vectornav_imu 0.05 about x and y, 0.2 about z (its messages arrive in bursts)

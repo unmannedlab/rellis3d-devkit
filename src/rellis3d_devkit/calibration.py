@@ -1,4 +1,4 @@
-"""RELLIS-3D multi-sensor calibration (2026-12-24 by default), projections, and depth warping."""
+"""RELLIS-3D multi-sensor calibration (2026-12-24b by default), projections, and depth warping."""
 
 from __future__ import annotations
 
@@ -112,7 +112,7 @@ class StereoCalibration:
         return out
 
 
-DEFAULT_CALIBRATION_FILE = "calib_20261224.yaml"
+DEFAULT_CALIBRATION_FILE = "calib_20261224b.yaml"
 # The 2026-12-22 depth release was rendered with this file, so it must also be read with it.
 RELEASED_DEPTH_CALIBRATION_FILE = "calib_20261222.yaml"
 
