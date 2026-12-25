@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import warnings
 from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
@@ -11,7 +12,7 @@ from typing import Any
 import numpy as np
 from PIL import Image
 
-from rellis3d_devkit.calibration import Calibration
+from rellis3d_devkit.calibration import CURRENT_DEPTH_RELEASE, Calibration, detect_depth_release
 from rellis3d_devkit.config import DataPaths
 from rellis3d_devkit.io.depth import load_depth_png16
 from rellis3d_devkit.io.trajectory import Trajectory
@@ -103,11 +104,11 @@ class RellisSequence:
         root: str | Path | None = None,
         seq_dir: str | Path | None = None,
         bag_path: str | Path | None = None,
+        depth_release: str | None = None,
     ) -> None:
         self.meta: SequenceMeta = get_sequence(sequence)
         self.paths = DataPaths.resolve(root)
         self.calib = Calibration.for_sequence(self.meta.name)
-        self.released_depth_calib = Calibration.for_released_depth(self.meta.name)
         self.ontology = Ontology.load()
 
         self.seq_dir: Path | None = (
@@ -115,6 +116,10 @@ class RellisSequence:
             if seq_dir is not None
             else self.paths.find_sequence_dir(self.meta.name)
         )
+        # Depth maps are read with the calibration they were rendered with: the release named by the caller,
+        # else the one the depth archives left next to the sequence folders, else the current release.
+        self.depth_release: str = depth_release or self._depth_release_on_disk()
+        self.released_depth_calib = Calibration.for_released_depth(self.meta.name, release=self.depth_release)
         self.bag_path: Path | None = (
             Path(bag_path).expanduser().resolve()
             if bag_path is not None
@@ -125,6 +130,25 @@ class RellisSequence:
         self._trajectory: Trajectory | None = None
         if self.seq_dir is not None:
             self._build_index(self.seq_dir)
+
+    def _depth_release_on_disk(self) -> str:
+        roots = ([self.seq_dir.parent] if self.seq_dir is not None else []) + [self.paths.rellis_root]
+        for r in roots:
+            found = detect_depth_release(r)
+            if found is not None:
+                return found
+        has_depth = self.seq_dir is not None and any(
+            (self.seq_dir / d).is_dir() for d in ("pylon_camera_node_depth", "depth_fused_os1_stereo")
+        )
+        if has_depth:
+            warnings.warn(
+                f"Depth maps of sequence {self.meta.name} have no calibration_bundle.yaml next to the sequence "
+                f"folders, so their release is unknown; assuming {CURRENT_DEPTH_RELEASE}. Maps of 2026-12-22 need "
+                "RellisSequence(..., depth_release='2026-12-22').",
+                UserWarning,
+                stacklevel=3,
+            )
+        return CURRENT_DEPTH_RELEASE
 
     def _build_index(self, d: Path) -> None:
         self._index = {

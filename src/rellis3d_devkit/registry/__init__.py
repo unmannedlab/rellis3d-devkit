@@ -157,7 +157,7 @@ def load_benchmark_tracks() -> dict[str, Any]:
             "metric": "mIoU (19 non-void classes) + traversability IoU",
         },
         "rgbd_2d_seg": {
-            "description": "Dense RGB-D semantic segmentation using Basler RGB + 1920x1200 pylon_camera_node_depth (2026-12-22).",
+            "description": "Dense RGB-D semantic segmentation using Basler RGB + 1920x1200 pylon_camera_node_depth (2026-12-24c).",
             "sequences": ["00000", "00001", "00002", "00003", "00004"],
             "metric": "mIoU + traversability IoU",
         },

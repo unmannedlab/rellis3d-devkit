@@ -10,7 +10,7 @@ import numpy as np
 
 from rellis3d_devkit.calibration import (
     DEFAULT_CALIBRATION_FILE,
-    RELEASED_DEPTH_CALIBRATION_FILE,
+    DEPTH_RELEASE_CALIBRATION_FILES,
     Calibration,
 )
 from rellis3d_devkit.config import DataPaths
@@ -47,7 +47,7 @@ def run_dataset_audit(data_root: str | Path | None = None) -> dict[str, Any]:
     checks: list[dict[str, Any]] = []
     paths = DataPaths.resolve(data_root)
 
-    # 1. Bundled 2026-12-24b calibration invariants (orthonormality, det=+1, confirmed constants, VN-300 mounting)
+    # 1. Bundled 2026-12-24c calibration invariants (orthonormality, det=+1, confirmed constants, VN-300 mounting)
     cal0 = Calibration.for_sequence("00000")
     cal2 = Calibration.for_sequence("00002")
     cal_errs: list[str] = []
@@ -65,7 +65,7 @@ def run_dataset_audit(data_root: str | Path | None = None) -> dict[str, Any]:
     vel_tz = float(T_os1_vel[2, 3])
     if not (-0.25 < vel_tz < -0.18):
         cal_errs.append(f"Unexpected T_os1_vel.t_z={vel_tz:.4f}m (expected ~ -0.2086m)")
-    if cal0.version != "2026-12-24b":
+    if cal0.version != "2026-12-24c":
         cal_errs.append(f"Unexpected calibration version: {cal0.version}")
     if not (167.0 < cal0.stereo.fB_px_m < 168.5):
         cal_errs.append(f"Unexpected stereo fB={cal0.stereo.fB_px_m}")
@@ -81,7 +81,7 @@ def run_dataset_audit(data_root: str | Path | None = None) -> dict[str, Any]:
         cal_errs.append(f"VN-300 mounting differs between days by {vn_shift_deg:.2f} deg (expected none)")
 
     # Check local synced calibration YAML hash if present
-    for calib_name in (DEFAULT_CALIBRATION_FILE, RELEASED_DEPTH_CALIBRATION_FILE):
+    for calib_name in sorted({DEFAULT_CALIBRATION_FILE, *DEPTH_RELEASE_CALIBRATION_FILES.values()}):
         local_calib = paths.calibration_dir / calib_name
         if local_calib.is_file() and _sha256_file(local_calib) != _sha256_file(REGISTRY_DIR / calib_name):
             cal_errs.append(f"Local calibration {local_calib} SHA-256 differs from the bundled file.")
@@ -91,7 +91,7 @@ def run_dataset_audit(data_root: str | Path | None = None) -> dict[str, Any]:
             _check(
                 "calibration_invariants",
                 "PASS",
-                "Confirmed 2026-12-24b SE(3) transforms, det=+1, distortion, stereo fB/affine, and one VN-300 mounting for both days verified.",
+                "Confirmed 2026-12-24c SE(3) transforms, det=+1, distortion, stereo fB/affine, and one VN-300 mounting for both days verified.",
                 {
                     "max_ortho_err": round(max_ortho_err, 9),
                     "T_os1_vel_tz_m": round(vel_tz, 4),

@@ -14,7 +14,7 @@ from pathlib import Path
 
 from tqdm import tqdm
 
-from rellis3d_devkit.calibration import DEFAULT_CALIBRATION_FILE, RELEASED_DEPTH_CALIBRATION_FILE
+from rellis3d_devkit.calibration import DEFAULT_CALIBRATION_FILE, DEPTH_RELEASE_CALIBRATION_FILES
 from rellis3d_devkit.config import DataPaths
 from rellis3d_devkit.registry import REGISTRY_DIR, get_package, get_sequence
 
@@ -276,7 +276,8 @@ def sync_bundled_calibrations(paths: DataPaths, *, overwrite: bool = False) -> l
     """Ensure `<root>/calibration/` matches the bundled calibration files & ontology by SHA-256."""
     paths.calibration_dir.mkdir(parents=True, exist_ok=True)
     written: list[Path] = []
-    for fname in (DEFAULT_CALIBRATION_FILE, RELEASED_DEPTH_CALIBRATION_FILE, "ontology.yaml"):
+    calib_files = sorted({DEFAULT_CALIBRATION_FILE, *DEPTH_RELEASE_CALIBRATION_FILES.values()})
+    for fname in (*calib_files, "ontology.yaml"):
         src = REGISTRY_DIR / fname
         dst = paths.calibration_dir / fname
         if overwrite or not dst.exists() or _sha256_file(dst) != _sha256_file(src):
@@ -358,6 +359,8 @@ TASK_PRESETS: dict[str, list[str]] = {
     ],
     "lidar-seg": ["ontology", "calib_bundle", "os1_bin", "os1_labels", "lidar_poses", "lidar_split"],
     "vel-seg": ["ontology", "calib_bundle", "vel_bin", "vel_labels", "lidar_poses", "lidar_split"],
+    # The rectified stereo archive is still the 2026-12-22 one and carries that release's metadata file,
+    # so it is unpacked before the depth archives.
     "stereo-depth": [
         "calib_bundle",
         "nerian_rectified_stereo",

@@ -1,7 +1,8 @@
-"""RELLIS-3D multi-sensor calibration (2026-12-24b by default), projections, and depth warping."""
+"""RELLIS-3D multi-sensor calibration (2026-12-24c by default), projections, and depth warping."""
 
 from __future__ import annotations
 
+import warnings
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
@@ -112,9 +113,40 @@ class StereoCalibration:
         return out
 
 
-DEFAULT_CALIBRATION_FILE = "calib_20261224b.yaml"
-# The 2026-12-22 depth release was rendered with this file, so it must also be read with it.
-RELEASED_DEPTH_CALIBRATION_FILE = "calib_20261222.yaml"
+DEFAULT_CALIBRATION_FILE = "calib_20261224c.yaml"
+# A depth map must be read with the calibration it was rendered with, so every depth release keeps its file.
+DEPTH_RELEASE_CALIBRATION_FILES: dict[str, str] = {
+    "2026-12-22": "calib_20261222.yaml",
+    "2026-12-24c": "calib_20261224c.yaml",
+}
+CURRENT_DEPTH_RELEASE = "2026-12-24c"
+RELEASED_DEPTH_CALIBRATION_FILE = DEPTH_RELEASE_CALIBRATION_FILES[CURRENT_DEPTH_RELEASE]
+# Written by the depth archives next to the sequence folders: the calibration the maps were rendered with.
+DEPTH_CALIBRATION_MARKER = "calibration_bundle.yaml"
+
+
+def detect_depth_release(rellis_root: str | Path | None) -> str | None:
+    """Depth release of the maps under ``rellis_root`` (the folder that holds ``00000`` ... ``00004``).
+
+    Read from ``calibration_bundle.yaml``, which the Basler-view and fused depth archives unpack there. The
+    2026-12-22 archives carry a file without a ``version`` entry. Returns ``None`` if the file is missing or
+    names a version no depth release was rendered with.
+    """
+    if rellis_root is None:
+        return None
+    marker = Path(rellis_root) / DEPTH_CALIBRATION_MARKER
+    if not marker.is_file():
+        return None
+    try:
+        data = yaml.safe_load(marker.read_text(encoding="utf-8"))
+    except (OSError, yaml.YAMLError):
+        return None
+    if not isinstance(data, dict) or "transforms_T_anchor_sensor" not in data:
+        return None
+    version = data.get("version")
+    if version is None:
+        return "2026-12-22"
+    return str(version) if str(version) in DEPTH_RELEASE_CALIBRATION_FILES else None
 
 
 class Calibration:
@@ -131,6 +163,20 @@ class Calibration:
             name: np.asarray(mat, dtype=np.float64).reshape(4, 4).copy()
             for name, mat in data["transforms_T_anchor_sensor"].items()
         }
+        # Transforms that differ between sequences (2026-12-24c: the Basler camera). The entry of the same name
+        # in `transforms_T_anchor_sensor` is only a mean for software that holds a single transform.
+        by_seq = data.get("transforms_T_anchor_sensor_by_sequence") or {}
+        self.per_sequence_frames: tuple[str, ...] = tuple(
+            sorted({str(f) for frames in by_seq.values() if isinstance(frames, dict) for f in frames})
+        )
+        seq_tfs = by_seq.get(seq_canonical) if seq_canonical is not None else None
+        if isinstance(seq_tfs, dict):
+            for name, mat in seq_tfs.items():
+                raw_tfs[str(name)] = np.asarray(mat, dtype=np.float64).reshape(4, 4).copy()
+        self._mean_only_frames: frozenset[str] = frozenset(
+            f for f in self.per_sequence_frames if not (isinstance(seq_tfs, dict) and f in seq_tfs)
+        )
+        self._warned_mean_only = False
 
         # `vn300_day_yaw_shift_deg` in calib_20261222.yaml (3.22 deg on 2020-02-13) is deliberately not
         # applied: gyro alignment of each sequence gives the same VN-300 mounting on both recording days
@@ -231,14 +277,19 @@ class Calibration:
         return cls.load(sequence=meta.name)
 
     @classmethod
-    def for_released_depth(cls, sequence: str | None = None) -> Calibration:
-        """Calibration the released 2026-12-22 depth maps were rendered with.
+    def for_released_depth(cls, sequence: str | None = None, *, release: str | None = None) -> Calibration:
+        """Calibration a depth release was rendered with (``release``: ``"2026-12-24c"`` or ``"2026-12-22"``).
 
-        Use it to turn ``pylon_camera_node_depth`` or ``depth_fused_os1_stereo`` into 3D points; the
-        default calibration would shift those points by about 15 cm.
+        Use it to turn ``pylon_camera_node_depth`` or ``depth_fused_os1_stereo`` into 3D points. Without
+        ``release`` it is the current depth release, 2026-12-24c. Maps of 2026-12-22 read with the 2026-12-24c
+        calibration are shifted by about 15 cm; ``RellisSequence.released_depth_calib`` picks the release from
+        the files on disk. Pass ``sequence``: the Basler transform of 2026-12-24c differs between sequences.
         """
+        rel = CURRENT_DEPTH_RELEASE if release is None else str(release)
+        if rel not in DEPTH_RELEASE_CALIBRATION_FILES:
+            raise ValueError(f"Unknown depth release '{rel}'. Available: {sorted(DEPTH_RELEASE_CALIBRATION_FILES)}")
         name = get_sequence(sequence).name if sequence is not None else None
-        return cls.load(REGISTRY_DIR / RELEASED_DEPTH_CALIBRATION_FILE, sequence=name)
+        return cls.load(REGISTRY_DIR / DEPTH_RELEASE_CALIBRATION_FILES[rel], sequence=name)
 
     @property
     def frames(self) -> list[str]:
@@ -251,6 +302,15 @@ class Calibration:
         return (invert_se3(T_a_tgt) @ T_a_src).copy()
 
     def _resolve_T_anchor(self, frame: str) -> np.ndarray:
+        if frame in self._mean_only_frames and not self._warned_mean_only:
+            self._warned_mean_only = True
+            warnings.warn(
+                f"Calibration {self.version} has one '{frame}' transform per sequence. It was loaded "
+                f"{'without a sequence' if self.sequence is None else 'for a sequence it does not list'}, so the mean "
+                "over the sequences is used (several pixels off). Use Calibration.for_sequence(sequence).",
+                UserWarning,
+                stacklevel=3,
+            )
         if frame in self._T_anchor_sensor:
             return self._T_anchor_sensor[frame]
         if frame == "nerian_left_rect":
@@ -346,6 +406,7 @@ class Calibration:
             "anchor": self.anchor,
             "sequence": self.sequence,
             "frames": self.frames,
+            "per_sequence_frames": list(self.per_sequence_frames),
             "basler": {
                 "resolution": [self.basler.width, self.basler.height],
                 "fx": round(self.basler.fx, 3),

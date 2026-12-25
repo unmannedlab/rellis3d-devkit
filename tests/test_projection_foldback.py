@@ -34,7 +34,7 @@ def test_fold_radius() -> None:
 
 
 def test_bundled_cameras_keep_their_whole_image() -> None:
-    cal = Calibration.load()
+    cal = Calibration.for_sequence("00000")
     for k, dist, w, h in (
         (cal.basler.K, cal.basler.dist, 1920, 1200),
         (cal.stereo.M1, cal.stereo.D1, 800, 592),

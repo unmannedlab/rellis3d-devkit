@@ -2,7 +2,7 @@
   "name": "rellis3d-devkit",
   "version": "0.1.0",
   "displayName": "RELLIS-3D Dataset Devkit",
-  "description": "Skills, rules, and MCP server tools for working with and benchmarking on the RELLIS-3D Multimodal Off-Road Dataset (including 2026-12-24b calibration and dense stereo/RGB-D depth).",
+  "description": "Skills, rules, and MCP server tools for working with and benchmarking on the RELLIS-3D Multimodal Off-Road Dataset (including 2026-12-24c calibration and dense stereo/RGB-D depth).",
   "author": {
     "name": "Texas A&M University & DEVCOM ARL",
     "url": "https://unmannedlab.org/research/RELLIS-3D"

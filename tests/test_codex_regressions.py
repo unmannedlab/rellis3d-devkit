@@ -243,7 +243,7 @@ def test_downloader_part_magic_sharded_zipbomb_and_calib_hash(tmp_path: Path) ->
     written = sync_bundled_calibrations(paths, overwrite=False)
     assert tampered in written
     assert "2026-12-22" in tampered.read_text(encoding="utf-8")
-    assert (paths.calibration_dir / "calib_20261224b.yaml") in written
+    assert (paths.calibration_dir / "calib_20261224c.yaml") in written
 
 
 def test_bag_hardware_sync_per_message_window_and_decoders(tmp_path: Path) -> None:

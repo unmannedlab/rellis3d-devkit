@@ -10,7 +10,7 @@ Pure-Python SDK, official benchmark evaluation suite (2D, 3D LiDAR, Stereo/RGB-D
 ## Installation
 
 ```bash
-# Core SDK (HF downloader, 2026-12-24b calibration, 20-class ontology, 16-bit depth I/O, eval & audit CLI)
+# Core SDK (HF downloader, 2026-12-24c calibration, 20-class ontology, 16-bit depth I/O, eval & audit CLI)
 pip install git+https://github.com/unmannedlab/rellis3d-devkit.git
 
 # Recommended extras
@@ -25,7 +25,7 @@ pip install "rellis3d-devkit[all] @ git+https://github.com/unmannedlab/rellis3d-
 ## Quickstart CLI
 
 ```bash
-# 1. Inspect sequences (00000-00004), 2026-12-24b calibration, and Hugging Face packages
+# 1. Inspect sequences (00000-00004), 2026-12-24c calibration, and Hugging Face packages
 rellis3d-devkit info
 rellis3d-devkit info 00000
 
@@ -39,7 +39,7 @@ rellis3d-devkit download --bag-seq 00000 --bag-kind merged --out ~/rellis3d_data
 # 3. Export TUM trajectories, KITTI layout, dense RGB-D/semantic PLY clouds, or MCAP
 #    tum-traj needs poses.txt and times.txt; both come with lidar-seg, vel-seg and odometry (poses 2026-12-24b)
 rellis3d-devkit export tum-traj 00000 -o 00000_gt.txt
-rellis3d-devkit export kitti 00000 -o ./kitti_00000 --images --no-depth   # with --depth: 2026-12-22 calibration
+rellis3d-devkit export kitti 00000 -o ./kitti_00000 --images --no-depth   # with --depth: the calibration of the depth release on disk
 rellis3d-devkit export rgbd-ply 00000 364 --color semantic -o frame364_sem.ply
 rellis3d-devkit export mcap 00000 -o 00000.mcap
 
@@ -65,13 +65,12 @@ rellis3d-devkit viz 00000 --stride 2 --max-frames 100
 ```python
 from rellis3d_devkit import Calibration, Ontology, RellisSequence
 
-calib = Calibration.for_sequence("00000")
+calib = Calibration.for_sequence("00000")  # 2026-12-24c; the Basler transform differs between sequences
 T_pylon_os1 = calib.get_transform("pylon_camera", "os1_lidar")
 ont = Ontology.load()
 
-depth_calib = Calibration.for_released_depth("00000")  # the released depth maps were rendered with 2026-12-22
-
 seq = RellisSequence("00000", root="~/rellis3d_dataset")
+depth_calib = seq.released_depth_calib  # the calibration the depth maps on disk were rendered with
 for frame in seq.iter_frames(require=("rgb", "label_2d", "depth_basler"), stride=5):
     train_mask = ont.raw_to_contiguous(frame.label_2d)  # sparse {0,1,3..34} -> [0..19]
     pts_os1, u, v = depth_calib.backproject_basler_depth(frame.depth_basler, target_frame="os1_lidar")

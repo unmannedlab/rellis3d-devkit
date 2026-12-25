@@ -122,10 +122,18 @@ packages:
   - key: "calib_bundle"
     modality: "calibration"
     task: "calibration"
+    filename: "Rellis_3D_multi_sensor_calibration_20261224c.zip"
+    url: "https://huggingface.co/buckets/maskjp/RELLIS3D/resolve/calibration/Rellis_3D_multi_sensor_calibration_20261224c.zip"
+    size_bytes: 19120
+    description: "Multi-sensor calibration 2026-12-24c (cameras re-measured, one Basler transform per sequence; LiDARs, IMUs, GPS point and clocks as in 2026-12-24b); its calib_20261224c.yaml is the devkit default."
+
+  - key: "calib_bundle_20261224b"
+    modality: "calibration"
+    task: "calibration"
     filename: "Rellis_3D_multi_sensor_calibration_20261224b.zip"
     url: "https://huggingface.co/buckets/maskjp/RELLIS3D/resolve/calibration/Rellis_3D_multi_sensor_calibration_20261224b.zip"
     size_bytes: 10199
-    description: "Multi-sensor calibration 2026-12-24b (cameras, LiDARs, stereo, IMUs, GPS point, clocks, URDF); its calib_20261224b.yaml is the devkit default."
+    description: "Superseded multi-sensor calibration of 2026-12-24b (its cameras sit about 4 cm too low against the Ouster)."
 
   - key: "calib_bundle_20261222"
     modality: "calibration"
@@ -138,26 +146,50 @@ packages:
   - key: "depth_basler_rgbd"
     modality: "depth"
     task: "rgbd_depth"
+    filename: "Rellis_3D_pylon_camera_node_depth_20261224c.zip"
+    url: "https://huggingface.co/buckets/maskjp/RELLIS3D/resolve/depth/Rellis_3D_pylon_camera_node_depth_20261224c.zip"
+    size_bytes: 3221680682
+    description: "Basler-aligned 1920x1200 dense RGB-D 16-bit mm PNGs, depth release 2026-12-24c (6,234 frames aligned with Basler RGB & 2D labels; calibration 2026-12-24c)."
+
+  - key: "depth_basler_rgbd_20261222"
+    modality: "depth"
+    task: "rgbd_depth"
     filename: "Rellis_3D_pylon_camera_node_depth_20261222.zip"
     url: "https://huggingface.co/buckets/maskjp/RELLIS3D/resolve/depth/Rellis_3D_pylon_camera_node_depth_20261222.zip"
     size_bytes: 3652993069
-    description: "Basler-aligned 1920x1200 dense RGB-D 16-bit mm PNGs (6,234 frames aligned with Basler RGB & 2D labels)."
+    description: "Superseded depth release 2026-12-22 of the Basler-aligned RGB-D PNGs; pairs with calibration 2026-12-22. Unpacks over the current files."
 
   - key: "depth_fused_os1_stereo"
+    modality: "depth"
+    task: "stereo_depth"
+    filename: "Rellis_3D_depth_fused_os1_stereo_20261224c.zip"
+    url: "https://huggingface.co/buckets/maskjp/RELLIS3D/resolve/depth/Rellis_3D_depth_fused_os1_stereo_20261224c.zip"
+    size_bytes: 3441355521
+    description: "Full Ouster OS1-64 + BridgeDepth Screened Poisson fused 800x592 16-bit mm PNGs, depth release 2026-12-24c (6,234 frames)."
+
+  - key: "depth_fused_os1_stereo_20261222"
     modality: "depth"
     task: "stereo_depth"
     filename: "Rellis_3D_depth_fused_os1_stereo_20261222.zip"
     url: "https://huggingface.co/buckets/maskjp/RELLIS3D/resolve/depth/Rellis_3D_depth_fused_os1_stereo_20261222.zip"
     size_bytes: 3375663884
-    description: "Full Ouster OS1-64 + BridgeDepth Screened Poisson fused 800x592 16-bit mm PNGs (6,234 frames)."
+    description: "Superseded depth release 2026-12-22 of the fused 800x592 PNGs; pairs with calibration 2026-12-22. Unpacks over the current files."
 
   - key: "depth_stereo_pure"
+    modality: "depth"
+    task: "stereo_depth"
+    filename: "Rellis_3D_stereo_depth_pure_20261224c.zip"
+    url: "https://huggingface.co/buckets/maskjp/RELLIS3D/resolve/depth/Rellis_3D_stereo_depth_pure_20261224c.zip"
+    size_bytes: 3475246002
+    description: "Pure static rig-calibrated BridgeDepth 800x592 16-bit mm PNGs, depth release 2026-12-24c (zero per-frame LiDAR leakage, 6,234 frames)."
+
+  - key: "depth_stereo_pure_20261222"
     modality: "depth"
     task: "stereo_depth"
     filename: "Rellis_3D_stereo_depth_pure_20261222.zip"
     url: "https://huggingface.co/buckets/maskjp/RELLIS3D/resolve/depth/Rellis_3D_stereo_depth_pure_20261222.zip"
     size_bytes: 3429121045
-    description: "Pure static rig-calibrated BridgeDepth 800x592 16-bit mm PNGs (zero per-frame LiDAR leakage, 6,234 frames)."
+    description: "Superseded depth release 2026-12-22 of the stereo-only 800x592 PNGs. Unpacks over the current files."
 
   - key: "nerian_rectified_stereo"
     modality: "stereo"
@@ -165,4 +197,4 @@ packages:
     filename: "Rellis_3D_nerian_rectified_stereo_20261222.zip"
     url: "https://huggingface.co/buckets/maskjp/RELLIS3D/resolve/depth/Rellis_3D_nerian_rectified_stereo_20261222.zip"
     size_bytes: 9565311827
-    description: "Rectified Nerian Karmin2 800x592 RGB stereo pairs + nerian_camera_info.yaml + manifests (6,234 pairs)."
+    description: "Rectified Nerian Karmin2 800x592 RGB stereo pairs + nerian_camera_info.yaml + manifests of the 2026-12-22 render (6,234 pairs); unchanged, used by both depth releases."

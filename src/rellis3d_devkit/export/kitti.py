@@ -57,7 +57,7 @@ def export_kitti_sequence(
     refuses non-empty targets unless ``overwrite=True``.
 
     When Basler depth is exported, everything uses the calibration the depth was rendered with
-    (2026-12-22). Pass ``include_depth=False`` to export with the current default calibration.
+    (``seq.released_depth_calib``). Pass ``include_depth=False`` to export with the default calibration.
     """
     if int(stride) < 1:
         raise ValueError(f"stride must be >= 1, got {stride}")
